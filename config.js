@@ -11,5 +11,5 @@ window.APP_CONFIG = {
   // Opcional: URL del Worker de Cloudflare para videos grandes (ver README).
   R2_URL: "",
   // ID de cliente OAuth de Google para guardar videos y libros en tu Drive (ver README).
-  GOOGLE_CLIENT_ID: ""
+  GOOGLE_CLIENT_ID: "13665565019-2p3jtid8qjlaklrnvnmh6tg0jqigmj6g.apps.googleusercontent.com"
 };
