@@ -8,5 +8,7 @@
 window.APP_CONFIG = {
   SUPABASE_URL: "https://TU-PROYECTO.supabase.co",
   SUPABASE_ANON_KEY: "TU_SUPABASE_ANON_KEY",
-  ADMIN_EMAIL: "admin@mediavault.local"
+  ADMIN_EMAIL: "admin@mediavault.local",
+  // Opcional: URL del Worker de Cloudflare para videos grandes (ver README).
+  R2_URL: ""
 };

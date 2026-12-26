@@ -462,7 +462,48 @@
     if (textEl && text) textEl.textContent = text;
   }
 
+  // ---------- Cloudflare R2 (opcional, para archivos grandes) ----------
+  const R2_URL = (CFG.R2_URL || '').trim().replace(/\/+$/, '');
+  const mediaPath = (path) => (R2_URL ? `${R2_URL}/${path}` : path);
+  const isR2 = (path) => !!R2_URL && path.startsWith(R2_URL + '/');
+
+  async function r2Fetch(url, options = {}) {
+    const { data } = await state.sb.auth.getSession(); // token vigente en cada parte
+    const token = data.session ? data.session.access_token : '';
+    const res = await fetch(url, { ...options, headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error(`Cloudflare respondió ${res.status}`);
+    return res.json();
+  }
+
+  async function uploadR2(url, file) {
+    const PART = 50 * 1024 * 1024;
+    const { uploadId } = await r2Fetch(`${url}?action=create&type=${encodeURIComponent(file.type)}`, { method: 'POST' });
+    const id = encodeURIComponent(uploadId);
+    try {
+      const parts = [];
+      const total = Math.max(1, Math.ceil(file.size / PART));
+      for (let n = 1; n <= total; n++) {
+        if (total > 1) showToast(`${file.name}: parte ${n} de ${total}`);
+        const chunk = file.slice((n - 1) * PART, n * PART);
+        parts.push(await r2Fetch(`${url}?uploadId=${id}&part=${n}`, { method: 'PUT', body: chunk }));
+      }
+      await r2Fetch(`${url}?action=complete&uploadId=${id}`, { method: 'POST', body: JSON.stringify({ parts }) });
+    } catch (err) {
+      await r2Fetch(`${url}?uploadId=${id}`, { method: 'DELETE' }).catch(() => {});
+      throw err;
+    }
+  }
+
+  async function removeFiles(bucket, paths) {
+    const own = paths.filter(p => !/^https?:/i.test(p));
+    for (const url of paths.filter(isR2)) {
+      await r2Fetch(url, { method: 'DELETE' }).catch(err => console.error(err));
+    }
+    if (own.length) await state.sb.storage.from(bucket).remove(own);
+  }
+
   async function uploadFile(bucket, path, file) {
+    if (isR2(path)) { await uploadR2(path, file); return path; }
     const { error } = await state.sb.storage.from(bucket).upload(path, file, {
       cacheControl: '3600',
       upsert: false,
@@ -530,7 +571,7 @@
       // 3) Upload main file or episodes
       if (type === 'movie') {
         setProgress('uploadProgress', 25, 'Subiendo película...');
-        const path = `movies/${mediaId}/${safeFileName(movieFile.name)}`;
+        const path = mediaPath(`movies/${mediaId}/${safeFileName(movieFile.name)}`);
         await uploadFile('media-files', path, movieFile);
         uploadedPaths.push({ bucket: 'media-files', path });
         setProgress('uploadProgress', 90, 'Guardando registro...');
@@ -540,7 +581,7 @@
         if (fErr) throw fErr;
       } else if (type === 'book') {
         setProgress('uploadProgress', 25, 'Subiendo libro...');
-        const path = `books/${mediaId}/${safeFileName(bookFile.name)}`;
+        const path = mediaPath(`books/${mediaId}/${safeFileName(bookFile.name)}`);
         await uploadFile('media-files', path, bookFile);
         uploadedPaths.push({ bucket: 'media-files', path });
         setProgress('uploadProgress', 90, 'Guardando registro...');
@@ -554,7 +595,7 @@
           const file = episodeFiles[i];
           const pct = 20 + Math.round(((i) / total) * 70);
           setProgress('uploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
-          const path = `series/${mediaId}/${safeFileName(file.name)}`;
+          const path = mediaPath(`series/${mediaId}/${safeFileName(file.name)}`);
           await uploadFile('media-files', path, file);
           uploadedPaths.push({ bucket: 'media-files', path });
           const epTitle = file.name.replace(/\.[^.]+$/, '');
@@ -580,7 +621,7 @@
       // Deshacer lo que alcanzó a crearse (episodes/files caen en cascada)
       try {
         if (createdId) await state.sb.from('media').delete().eq('id', createdId);
-        for (const u of uploadedPaths) await state.sb.storage.from(u.bucket).remove([u.path]);
+        for (const u of uploadedPaths) await removeFiles(u.bucket, [u.path]);
         await loadMedia();
       } catch (cleanupErr) {
         console.error(cleanupErr);
@@ -635,7 +676,7 @@
         const file = files[i];
         const pct = Math.round((i / total) * 100);
         setProgress('moreUploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
-        const path = `series/${seriesId}/${safeFileName(file.name)}`;
+        const path = mediaPath(`series/${seriesId}/${safeFileName(file.name)}`);
         await uploadFile('media-files', path, file);
         const epTitle = file.name.replace(/\.[^.]+$/, '');
         const { error: epErr } = await state.sb.from('episodes').insert({
@@ -645,7 +686,7 @@
           episode_number: nextNum++
         });
         if (epErr) {
-          await state.sb.storage.from('media-files').remove([path]);
+          await removeFiles('media-files', [path]);
           throw epErr;
         }
       }
@@ -696,10 +737,10 @@
 
         // delete storage objects (best effort)
         if (mediaPaths.length) {
-          await state.sb.storage.from('media-files').remove(mediaPaths);
+          await removeFiles('media-files', mediaPaths);
         }
         if (coverPath) {
-          await state.sb.storage.from('covers').remove([coverPath]);
+          await removeFiles('covers', [coverPath]);
         }
 
         showToast('Elemento eliminado', 'success');
@@ -723,7 +764,7 @@
         const { error: delErr } = await state.sb.from('episodes').delete().eq('id', epId);
         if (delErr) throw delErr;
         if (ep && ep.file_path) {
-          await state.sb.storage.from('media-files').remove([ep.file_path]);
+          await removeFiles('media-files', [ep.file_path]);
         }
         showToast('Capítulo eliminado', 'success');
         closeModal('confirmModal');
@@ -770,14 +811,14 @@
       const { data, error } = await state.sb.from('media').update(changes).eq('id', item.id).select('id');
       if (error) throw error;
       if (!data || !data.length) throw new Error('No se guardó. Vuelve a iniciar sesión.');
-      if (newCover && item.cover_path) await state.sb.storage.from('covers').remove([item.cover_path]);
+      if (newCover && item.cover_path) await removeFiles('covers', [item.cover_path]);
       closeModal('editModal');
       showToast('Cambios guardados', 'success');
       await openDetail(item.id);
       await loadMedia();
     } catch (err) {
       console.error(err);
-      if (newCover) await state.sb.storage.from('covers').remove([newCover]);
+      if (newCover) await removeFiles('covers', [newCover]);
       $('editError').textContent = errMsg(err, 'No se pudo guardar.');
     } finally {
       btn.disabled = false;
@@ -834,7 +875,7 @@
       const mb = x.file.size / 1048576;
       const notes = [typeLabel(x.type), `${mb.toFixed(1)} MB`];
       if (quick.covers.has(baseName(x.file.name))) notes.push('con portada');
-      if (mb > 50) notes.push('⚠ supera 50 MB, el plan gratis de Supabase la rechaza');
+      if (mb > 50 && !R2_URL) notes.push('⚠ supera 50 MB, el plan gratis de Supabase la rechaza');
       if (x.status) notes.push(x.status);
       return `
         <div class="quick-row">
@@ -894,14 +935,14 @@
         .select().single();
       if (error) throw error;
       mediaId = row.id;
-      const path = `${type === 'movie' ? 'movies' : 'books'}/${mediaId}/${safeFileName(file.name)}`;
+      const path = mediaPath(`${type === 'movie' ? 'movies' : 'books'}/${mediaId}/${safeFileName(file.name)}`);
       await uploadFile('media-files', path, file);
       uploaded.push(['media-files', path]);
       const { error: fErr } = await state.sb.from('files').insert({ media_id: mediaId, file_path: path, original_name: file.name, kind: 'main' });
       if (fErr) throw fErr;
     } catch (err) {
       if (mediaId) await state.sb.from('media').delete().eq('id', mediaId);
-      for (const [bucket, path] of uploaded) await state.sb.storage.from(bucket).remove([path]);
+      for (const [bucket, path] of uploaded) await removeFiles(bucket, [path]);
       throw err;
     }
   }

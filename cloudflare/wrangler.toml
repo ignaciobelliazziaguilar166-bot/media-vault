@@ -1,0 +1,12 @@
+name = "mediavault-files"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "mediavault"
+
+[vars]
+SUPABASE_URL = "https://vfqzjktslchnbqeemmya.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable__1JRuqq9aBB1LDxjhmdcOQ_S2-8oP_B"
+ADMIN_EMAIL = "admin@mediavault.local"

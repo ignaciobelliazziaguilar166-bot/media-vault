@@ -7,5 +7,7 @@ window.APP_CONFIG = {
   SUPABASE_URL: "https://vfqzjktslchnbqeemmya.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable__1JRuqq9aBB1LDxjhmdcOQ_S2-8oP_B",
   // Cuando el admin escribe "admin" como usuario, se usa este email en Supabase Auth.
-  ADMIN_EMAIL: "admin@mediavault.local"
+  ADMIN_EMAIL: "admin@mediavault.local",
+  // Opcional: URL del Worker de Cloudflare para videos grandes (ver README).
+  R2_URL: ""
 };

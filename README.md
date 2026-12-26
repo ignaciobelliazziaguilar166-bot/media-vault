@@ -76,3 +76,16 @@ window.APP_CONFIG = {
 
 - Límite de tamaño de archivos: depende de tu plan/configuración de Supabase Storage (el plan gratuito suele ser suficiente para pruebas; videos grandes pueden requerir plan superior).
 - Los archivos y la base de datos quedan en tu proyecto de Supabase, no en tu computadora.
+
+## Videos grandes con Cloudflare R2 (opcional)
+
+Supabase gratis acepta hasta 50 MB por archivo. R2 incluye 10 GB al mes y permite archivos grandes. La base de datos sigue en Supabase.
+
+1. Crea una cuenta en https://dash.cloudflare.com y activa R2.
+2. Con Node.js instalado, en la carpeta `cloudflare/`:
+   ```
+   npx wrangler login
+   npx wrangler r2 bucket create mediavault
+   npx wrangler deploy
+   ```
+3. Copia la URL que muestra (`https://mediavault-files.TU-USUARIO.workers.dev`) en `R2_URL` dentro de `config.js`.
