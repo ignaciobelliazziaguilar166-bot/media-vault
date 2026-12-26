@@ -1,11 +1,15 @@
 /**
- * MediaVault - Frontend
- * Handles listing, auth, uploads, playback and admin actions.
+ * MediaVault - Frontend (Supabase)
+ * Base de datos y almacenamiento reales en Supabase (no usa tu PC).
  */
 (() => {
   'use strict';
 
-  // ---------- State ----------
+  const CFG = window.APP_CONFIG || {};
+  const SUPABASE_URL = (CFG.SUPABASE_URL || '').trim();
+  const SUPABASE_ANON_KEY = (CFG.SUPABASE_ANON_KEY || '').trim();
+  const ADMIN_EMAIL = (CFG.ADMIN_EMAIL || 'admin@mediavault.local').trim();
+
   const state = {
     items: [],
     filter: 'all',
@@ -14,11 +18,12 @@
     user: null,
     currentDetail: null,
     confirmAction: null,
+    sb: null,
+    configOk: false,
   };
 
   // ---------- Helpers ----------
   const $ = (id) => document.getElementById(id);
-  const qs = (sel, ctx = document) => ctx.querySelector(sel);
   const qsa = (sel, ctx = document) => Array.from(ctx.querySelectorAll(sel));
 
   function escapeHtml(str) {
@@ -45,7 +50,7 @@
     t.textContent = msg;
     t.className = 'toast show ' + (kind || '');
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => { t.classList.remove('show'); }, 3200);
+    showToast._timer = setTimeout(() => { t.classList.remove('show'); }, 3400);
   }
 
   function openModal(id) {
@@ -54,7 +59,6 @@
     m.classList.add('show');
     m.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
-    // focus first input/button
     requestAnimationFrame(() => {
       const focusable = m.querySelector('button:not(.modal-close):not([data-close]), input, select, textarea, [href]');
       if (focusable) focusable.focus({ preventScroll: true });
@@ -66,68 +70,78 @@
     if (!m) return;
     m.classList.remove('show');
     m.setAttribute('aria-hidden', 'true');
-    // if no other modals open, restore scroll
     if (!qsa('.modal.show').length) document.body.style.overflow = '';
   }
 
-  function closeAllModals() {
-    qsa('.modal.show').forEach(m => {
-      m.classList.remove('show');
-      m.setAttribute('aria-hidden', 'true');
-    });
-    document.body.style.overflow = '';
+  function isConfigured() {
+    return SUPABASE_URL && SUPABASE_ANON_KEY &&
+      !SUPABASE_URL.includes('TU-PROYECTO') &&
+      !SUPABASE_ANON_KEY.includes('TU_SUPABASE');
   }
 
-  // ---------- API ----------
-  async function api(url, options = {}) {
-    const res = await fetch(url, {
-      headers: { 'Accept': 'application/json', ...(options.headers || {}) },
-      credentials: 'same-origin',
-      ...options,
-    });
-    const contentType = res.headers.get('content-type') || '';
-    const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : null;
-    if (!res.ok) {
-      const msg = (data && data.error) || `Error ${res.status}`;
-      const err = new Error(msg);
-      err.status = res.status;
-      err.data = data;
-      throw err;
+  function requireConfig() {
+    if (!state.configOk) {
+      showToast('Primero configura Supabase en config.js (ver README).', 'error');
+      return false;
     }
-    return data;
+    return true;
   }
 
-  function uploadWithProgress(url, formData, onProgress) {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('Accept', 'application/json');
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable && typeof onProgress === 'function') {
-          onProgress(Math.round((e.loaded / e.total) * 100));
-        }
-      };
-      xhr.onload = () => {
-        let data = {};
-        try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
-        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-        else reject(new Error(data.error || `Error ${xhr.status}`));
-      };
-      xhr.onerror = () => reject(new Error('Error de red al subir los archivos'));
-      xhr.send(formData);
+  function safeFileName(name) {
+    const ext = (name.includes('.') ? '.' + name.split('.').pop() : '').toLowerCase();
+    const base = name
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'file';
+    const rand = Math.random().toString(36).slice(2, 8);
+    return `${Date.now()}-${rand}-${base}${ext}`;
+  }
+
+  function publicUrl(bucket, path) {
+    if (!path) return '';
+    if (/^https?:\/\//i.test(path)) return path; // compat
+    const { data } = state.sb.storage.from(bucket).getPublicUrl(path);
+    return data.publicUrl;
+  }
+
+  function coverUrl(coverPath) {
+    return publicUrl('covers', coverPath);
+  }
+  function mediaUrl(filePath) {
+    return publicUrl('media-files', filePath);
+  }
+
+  function errMsg(err, fallback) {
+    if (!err) return fallback;
+    return err.message || err.error_description || err.error || fallback;
+  }
+
+  // ---------- Supabase ----------
+  function initSupabase() {
+    state.configOk = isConfigured();
+    const banner = $('configBanner');
+    if (!state.configOk) {
+      banner.classList.remove('hidden');
+      return;
+    }
+    banner.classList.add('hidden');
+    state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
     });
   }
 
-  // ---------- Auth ----------
-  async function loadMe() {
+  async function loadSession() {
+    if (!state.sb) { syncAuthUI(); return; }
     try {
-      const data = await api('/api/me');
-      state.isAdmin = !!data.authenticated;
-      state.user = data.user || null;
+      const { data } = await state.sb.auth.getSession();
+      state.user = data.session ? data.session.user : null;
+      state.isAdmin = !!state.user;
     } catch (_) {
-      state.isAdmin = false;
       state.user = null;
+      state.isAdmin = false;
     }
     syncAuthUI();
   }
@@ -139,7 +153,7 @@
       btnText.textContent = 'Salir';
       addBtn.classList.remove('hidden');
     } else {
-      btnText.textContent = 'Admin';
+      btnText.textContent = 'Entrar';
       addBtn.classList.add('hidden');
     }
   }
@@ -147,35 +161,81 @@
   async function handleAdminButton() {
     if (state.isAdmin) {
       try {
-        await api('/api/logout', { method: 'POST' });
+        await state.sb.auth.signOut();
         state.isAdmin = false;
         state.user = null;
         syncAuthUI();
         showToast('Sesión cerrada', 'success');
-        // Refresh detail modal if open so admin controls hide
-        if (state.currentDetail) openDetail(state.currentDetail.id);
+        if (state.currentDetail) await openDetail(state.currentDetail.id);
+        await loadMedia();
       } catch (e) {
-        showToast(e.message, 'error');
+        showToast(errMsg(e, 'No se pudo cerrar sesión'), 'error');
       }
     } else {
+      if (!requireConfig()) return;
       $('loginError').textContent = '';
       $('loginForm').reset();
       openModal('loginModal');
     }
   }
 
+  async function handleLogin(e) {
+    e.preventDefault();
+    const err = $('loginError');
+    err.textContent = '';
+    if (!requireConfig()) { err.textContent = 'Configura Supabase primero.'; return; }
+
+    const fd = new FormData(e.target);
+    let username = String(fd.get('username') || '').trim();
+    const password = String(fd.get('password') || '');
+    if (!username || !password) { err.textContent = 'Completa usuario y contraseña.'; return; }
+
+    // Allow "admin" as the username by mapping to the configured admin email.
+    const email = (username.toLowerCase() === 'admin') ? ADMIN_EMAIL : username;
+
+    const { data, error } = await state.sb.auth.signInWithPassword({ email, password });
+    if (error) {
+      err.textContent = 'Usuario o contraseña incorrectos.';
+      return;
+    }
+    state.user = data.user;
+    state.isAdmin = true;
+    syncAuthUI();
+    closeModal('loginModal');
+    showToast('Sesión iniciada como administrador', 'success');
+    if (state.currentDetail) await openDetail(state.currentDetail.id);
+    await loadMedia();
+  }
+
   // ---------- Data ----------
   async function loadMedia() {
+    if (!state.sb) { state.items = []; renderGrid(); return; }
     try {
-      const params = new URLSearchParams();
-      if (state.filter !== 'all') params.set('type', state.filter);
-      if (state.query) params.set('q', state.query);
-      const url = '/api/media' + (params.toString() ? '?' + params.toString() : '');
-      state.items = await api(url);
+      let query = state.sb
+        .from('media')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+
+      if (state.filter !== 'all') query = query.eq('type', state.filter);
+      if (state.query) {
+        const q = state.query.replace(/[%_,]/g, ' ').trim();
+        if (q) {
+          // search across title/description/genre
+          query = query.or(`title.ilike.%${q}%,description.ilike.%${q}%,genre.ilike.%${q}%`);
+        }
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+      state.items = (data || []).map(row => ({
+        ...row,
+        cover_url: row.cover_path ? coverUrl(row.cover_path) : ''
+      }));
       renderGrid();
     } catch (e) {
       console.error(e);
-      showToast('No se pudo cargar la colección: ' + e.message, 'error');
+      showToast('No se pudo cargar la colección: ' + errMsg(e, 'error'), 'error');
       renderGrid();
     }
   }
@@ -245,13 +305,29 @@
 
   // ---------- Detail ----------
   async function openDetail(id) {
+    if (!state.sb) return;
     try {
-      const item = await api(`/api/media/${id}`);
-      state.currentDetail = item;
-      renderDetail(item);
+      const { data: item, error } = await state.sb.from('media').select('*').eq('id', id).single();
+      if (error) throw error;
+
+      const [epRes, fileRes] = await Promise.all([
+        state.sb.from('episodes').select('*').eq('media_id', id).order('episode_number', { ascending: true }).order('created_at', { ascending: true }),
+        state.sb.from('files').select('*').eq('media_id', id).order('created_at', { ascending: true })
+      ]);
+      if (epRes.error) throw epRes.error;
+      if (fileRes.error) throw fileRes.error;
+
+      const detail = {
+        ...item,
+        cover_url: item.cover_path ? coverUrl(item.cover_path) : '',
+        episodes: (epRes.data || []).map(ep => ({ ...ep, url: mediaUrl(ep.file_path) })),
+        files: (fileRes.data || []).map(f => ({ ...f, url: mediaUrl(f.file_path) }))
+      };
+      state.currentDetail = detail;
+      renderDetail(detail);
       openModal('detailModal');
     } catch (e) {
-      showToast('No se pudo abrir el elemento: ' + e.message, 'error');
+      showToast('No se pudo abrir el elemento: ' + errMsg(e, 'error'), 'error');
     }
   }
 
@@ -274,11 +350,10 @@
       ? `<p class="detail-desc">${escapeHtml(item.description)}</p>`
       : `<p class="detail-desc muted">Sin descripción.</p>`;
 
-    // Action buttons
     let actions = '';
     if (item.type === 'movie' && item.files && item.files[0]) {
       actions += `<button class="btn btn-primary" id="playMovieBtn" data-url="${escapeHtml(item.files[0].url)}" data-title="${escapeHtml(item.title)}">Reproducir</button>`;
-      actions += `<a class="btn btn-ghost" href="${escapeHtml(item.files[0].url)}" download>Descargar</a>`;
+      actions += `<a class="btn btn-ghost" href="${escapeHtml(item.files[0].url)}" target="_blank" rel="noopener">Abrir / Descargar</a>`;
     } else if (item.type === 'book' && item.files && item.files[0]) {
       actions += `<a class="btn btn-primary" href="${escapeHtml(item.files[0].url)}" target="_blank" rel="noopener">Abrir PDF</a>`;
       actions += `<a class="btn btn-ghost" href="${escapeHtml(item.files[0].url)}" download>Descargar</a>`;
@@ -294,7 +369,6 @@
       actions += `<button class="btn btn-ghost" id="deleteMediaBtn" data-id="${item.id}" data-title="${escapeHtml(item.title)}" style="margin-left:auto; color:#e6a0a0; border-color:#5a3333;">Eliminar</button>`;
     }
 
-    // Episodes / player / book sections
     let extra = '';
     if (item.type === 'series') {
       extra += `
@@ -358,9 +432,8 @@
     if (!wrap || !player) return;
     wrap.classList.remove('hidden');
     player.src = url;
-    player.play().catch(() => { /* autoplay may be blocked; user can press play */ });
+    player.play().catch(() => { /* autoplay may be blocked */ });
     label.textContent = `Capítulo ${num}: ${title}`;
-    // highlight active
     qsa('.episode-item', $('episodeList')).forEach(el => {
       el.classList.toggle('playing', el.getAttribute('data-url') === url && el.getAttribute('data-num') === String(num));
     });
@@ -379,7 +452,7 @@
     wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  // ---------- Admin: create media ----------
+  // ---------- Upload helpers ----------
   function resetAddForm() {
     $('addForm').reset();
     $('addError').textContent = '';
@@ -407,59 +480,130 @@
     ).join('');
   }
 
+  function setProgress(prefix, pct, text) {
+    const bar = $(prefix + 'Bar');
+    const pctEl = $(prefix + 'Pct');
+    const textEl = $(prefix + 'Text');
+    if (bar) bar.style.width = pct + '%';
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (textEl && text) textEl.textContent = text;
+  }
+
+  async function uploadFile(bucket, path, file) {
+    const { error } = await state.sb.storage.from(bucket).upload(path, file, {
+      cacheControl: '3600',
+      upsert: false,
+      contentType: file.type || undefined
+    });
+    if (error) throw error;
+    return path;
+  }
+
+  // ---------- Admin: create media ----------
   async function handleAddSubmit(e) {
     e.preventDefault();
-    const form = $('addForm');
     const errorEl = $('addError');
     errorEl.textContent = '';
+    if (!requireConfig()) { errorEl.textContent = 'Configura Supabase primero.'; return; }
+    if (!state.isAdmin) { errorEl.textContent = 'Debes iniciar sesión como administrador.'; return; }
 
+    const form = $('addForm');
     const fd = new FormData(form);
-    const type = fd.get('type');
+    const type = String(fd.get('type') || '').trim();
     const title = String(fd.get('title') || '').trim();
+    const description = String(fd.get('description') || '').trim();
+    const year = String(fd.get('year') || '').trim();
+    const genre = String(fd.get('genre') || '').trim();
+    const coverFile = $('coverInput').files[0] || null;
+    const movieFile = $('movieFileInput').files[0] || null;
+    const bookFile = $('bookFileInput').files[0] || null;
+    const episodeFiles = Array.from($('episodesInput').files || [])
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
     if (!title) { errorEl.textContent = 'El título es obligatorio.'; return; }
-
-    // Validate required file by type
-    if (type === 'movie') {
-      const f = $('movieFileInput').files[0];
-      if (!f) { errorEl.textContent = 'Selecciona un archivo .mp4 para la película.'; return; }
-    } else if (type === 'series') {
-      const files = $('episodesInput').files;
-      if (!files || !files.length) { errorEl.textContent = 'Selecciona al menos un capítulo (.mp4).'; return; }
-    } else if (type === 'book') {
-      const f = $('bookFileInput').files[0];
-      if (!f) { errorEl.textContent = 'Selecciona un archivo .pdf para el libro.'; return; }
-    }
-
-    // Clean irrelevant file fields so we don't upload extra stuff
-    if (type !== 'movie') fd.delete('mediaFile');
-    if (type !== 'series') fd.delete('episodes');
-    if (type !== 'book') fd.delete('bookFile');
+    if (!['movie', 'series', 'book'].includes(type)) { errorEl.textContent = 'Tipo inválido.'; return; }
+    if (type === 'movie' && !movieFile) { errorEl.textContent = 'Selecciona un archivo .mp4 para la película.'; return; }
+    if (type === 'book' && !bookFile) { errorEl.textContent = 'Selecciona un archivo .pdf para el libro.'; return; }
+    if (type === 'series' && episodeFiles.length === 0) { errorEl.textContent = 'Selecciona al menos un capítulo (.mp4).'; return; }
 
     const submitBtn = $('addSubmitBtn');
     submitBtn.disabled = true;
-    const progressWrap = $('uploadProgressWrap');
-    const progressBar = $('uploadProgressBar');
-    const progressPct = $('uploadProgressPct');
-    const progressText = $('uploadProgressText');
-    progressWrap.classList.remove('hidden');
-    progressBar.style.width = '0%';
-    progressPct.textContent = '0%';
-    progressText.textContent = 'Subiendo archivos...';
+    $('uploadProgressWrap').classList.remove('hidden');
+    setProgress('uploadProgress', 0, 'Preparando subida...');
 
+    const uploadedPaths = []; // for cleanup on failure {bucket, path}
     try {
-      await uploadWithProgress('/api/media', fd, (pct) => {
-        progressBar.style.width = pct + '%';
-        progressPct.textContent = pct + '%';
-        if (pct >= 100) progressText.textContent = 'Procesando en el servidor...';
-      });
-      progressText.textContent = 'Completado';
+      // 1) Upload cover (optional)
+      let coverPath = '';
+      if (coverFile) {
+        setProgress('uploadProgress', 5, 'Subiendo portada...');
+        coverPath = `covers/${safeFileName(coverFile.name)}`;
+        await uploadFile('covers', coverPath, coverFile);
+        uploadedPaths.push({ bucket: 'covers', path: coverPath });
+      }
+
+      // 2) Insert media row
+      setProgress('uploadProgress', 15, 'Guardando información...');
+      const { data: mediaRow, error: mediaErr } = await state.sb
+        .from('media')
+        .insert({ type, title, description, year, genre, cover_path: coverPath })
+        .select()
+        .single();
+      if (mediaErr) throw mediaErr;
+      const mediaId = mediaRow.id;
+
+      // 3) Upload main file or episodes
+      if (type === 'movie') {
+        setProgress('uploadProgress', 25, 'Subiendo película...');
+        const path = `movies/${mediaId}/${safeFileName(movieFile.name)}`;
+        await uploadFile('media-files', path, movieFile);
+        uploadedPaths.push({ bucket: 'media-files', path });
+        setProgress('uploadProgress', 90, 'Guardando registro...');
+        const { error: fErr } = await state.sb.from('files').insert({
+          media_id: mediaId, file_path: path, original_name: movieFile.name, kind: 'main'
+        });
+        if (fErr) throw fErr;
+      } else if (type === 'book') {
+        setProgress('uploadProgress', 25, 'Subiendo libro...');
+        const path = `books/${mediaId}/${safeFileName(bookFile.name)}`;
+        await uploadFile('media-files', path, bookFile);
+        uploadedPaths.push({ bucket: 'media-files', path });
+        setProgress('uploadProgress', 90, 'Guardando registro...');
+        const { error: fErr } = await state.sb.from('files').insert({
+          media_id: mediaId, file_path: path, original_name: bookFile.name, kind: 'main'
+        });
+        if (fErr) throw fErr;
+      } else if (type === 'series') {
+        const total = episodeFiles.length;
+        for (let i = 0; i < total; i++) {
+          const file = episodeFiles[i];
+          const pct = 20 + Math.round(((i) / total) * 70);
+          setProgress('uploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
+          const path = `series/${mediaId}/${safeFileName(file.name)}`;
+          await uploadFile('media-files', path, file);
+          uploadedPaths.push({ bucket: 'media-files', path });
+          const epTitle = file.name.replace(/\.[^.]+$/, '');
+          const { error: epErr } = await state.sb.from('episodes').insert({
+            media_id: mediaId,
+            title: epTitle,
+            file_path: path,
+            episode_number: i + 1
+          });
+          if (epErr) throw epErr;
+        }
+      }
+
+      setProgress('uploadProgress', 100, 'Completado');
       showToast('Contenido agregado a la colección', 'success');
       closeModal('addModal');
       resetAddForm();
       await loadMedia();
     } catch (err) {
-      errorEl.textContent = err.message || 'Error al subir el contenido.';
-      progressText.textContent = 'Error en la subida';
+      console.error(err);
+      errorEl.textContent = errMsg(err, 'Error al subir el contenido.');
+      setProgress('uploadProgress', 0, 'Error en la subida');
+      // Note: if media row was created but a later step failed, we leave it (user can delete it).
+      // Uploaded orphan files are harmless in storage; a full rollback would need service role.
     } finally {
       submitBtn.disabled = false;
     }
@@ -471,8 +615,7 @@
     $('addEpisodesError').textContent = '';
     $('moreEpisodesPreview').innerHTML = '';
     $('moreUploadProgressWrap').classList.add('hidden');
-    $('moreUploadProgressBar').style.width = '0%';
-    $('moreUploadProgressPct').textContent = '0%';
+    setProgress('moreUploadProgress', 0, 'Subiendo...');
     $('addEpisodesSubmitBtn').disabled = false;
     $('addEpisodesSeriesId').value = seriesId;
     openModal('addEpisodesModal');
@@ -480,39 +623,57 @@
 
   async function handleAddEpisodesSubmit(e) {
     e.preventDefault();
-    const seriesId = $('addEpisodesSeriesId').value;
-    const files = $('moreEpisodesInput').files;
     const errorEl = $('addEpisodesError');
     errorEl.textContent = '';
-    if (!files || !files.length) { errorEl.textContent = 'Selecciona al menos un capítulo.'; return; }
+    if (!requireConfig()) { errorEl.textContent = 'Configura Supabase primero.'; return; }
+    if (!state.isAdmin) { errorEl.textContent = 'Debes iniciar sesión como administrador.'; return; }
 
-    const fd = new FormData();
-    Array.from(files).forEach(f => fd.append('episodes', f));
+    const seriesId = $('addEpisodesSeriesId').value;
+    const files = Array.from($('moreEpisodesInput').files || [])
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    if (!files.length) { errorEl.textContent = 'Selecciona al menos un capítulo.'; return; }
 
     const btn = $('addEpisodesSubmitBtn');
     btn.disabled = true;
-    const wrap = $('moreUploadProgressWrap');
-    const bar = $('moreUploadProgressBar');
-    const pct = $('moreUploadProgressPct');
-    const text = $('moreUploadProgressText');
-    wrap.classList.remove('hidden');
-    bar.style.width = '0%';
-    pct.textContent = '0%';
-    text.textContent = 'Subiendo capítulos...';
+    $('moreUploadProgressWrap').classList.remove('hidden');
+    setProgress('moreUploadProgress', 0, 'Preparando...');
 
     try {
-      await uploadWithProgress(`/api/media/${seriesId}/episodes`, fd, (p) => {
-        bar.style.width = p + '%';
-        pct.textContent = p + '%';
-        if (p >= 100) text.textContent = 'Procesando...';
-      });
+      // get current max episode number
+      const { data: maxRows, error: maxErr } = await state.sb
+        .from('episodes')
+        .select('episode_number')
+        .eq('media_id', seriesId)
+        .order('episode_number', { ascending: false })
+        .limit(1);
+      if (maxErr) throw maxErr;
+      let nextNum = (maxRows && maxRows[0] && maxRows[0].episode_number ? maxRows[0].episode_number : 0) + 1;
+
+      const total = files.length;
+      for (let i = 0; i < total; i++) {
+        const file = files[i];
+        const pct = Math.round((i / total) * 100);
+        setProgress('moreUploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
+        const path = `series/${seriesId}/${safeFileName(file.name)}`;
+        await uploadFile('media-files', path, file);
+        const epTitle = file.name.replace(/\.[^.]+$/, '');
+        const { error: epErr } = await state.sb.from('episodes').insert({
+          media_id: seriesId,
+          title: epTitle,
+          file_path: path,
+          episode_number: nextNum++
+        });
+        if (epErr) throw epErr;
+      }
+
+      setProgress('moreUploadProgress', 100, 'Completado');
       showToast('Capítulos agregados', 'success');
       closeModal('addEpisodesModal');
-      // Refresh detail view
       await openDetail(seriesId);
     } catch (err) {
-      errorEl.textContent = err.message || 'Error al subir capítulos.';
-      text.textContent = 'Error en la subida';
+      console.error(err);
+      errorEl.textContent = errMsg(err, 'Error al subir capítulos.');
+      setProgress('moreUploadProgress', 0, 'Error en la subida');
     } finally {
       btn.disabled = false;
     }
@@ -528,14 +689,41 @@
   async function deleteMedia(id, title) {
     confirmAction(`Se eliminará "${title}" y todos sus archivos asociados. Esta acción no se puede deshacer.`, async () => {
       try {
-        await api(`/api/media/${id}`, { method: 'DELETE' });
+        // fetch related files/episodes to remove from storage
+        const [epRes, fileRes, mediaRes] = await Promise.all([
+          state.sb.from('episodes').select('file_path').eq('media_id', id),
+          state.sb.from('files').select('file_path').eq('media_id', id),
+          state.sb.from('media').select('cover_path').eq('id', id).single()
+        ]);
+
+        const mediaPaths = [
+          ...((epRes.data || []).map(r => r.file_path)),
+          ...((fileRes.data || []).map(r => r.file_path))
+        ].filter(Boolean);
+        const coverPath = mediaRes.data ? mediaRes.data.cover_path : '';
+
+        // delete db rows (episodes/files first for clarity; cascade also handles it)
+        await state.sb.from('episodes').delete().eq('media_id', id);
+        await state.sb.from('files').delete().eq('media_id', id);
+        const { error: delErr } = await state.sb.from('media').delete().eq('id', id);
+        if (delErr) throw delErr;
+
+        // delete storage objects (best effort)
+        if (mediaPaths.length) {
+          await state.sb.storage.from('media-files').remove(mediaPaths);
+        }
+        if (coverPath) {
+          await state.sb.storage.from('covers').remove([coverPath]);
+        }
+
         showToast('Elemento eliminado', 'success');
         closeModal('confirmModal');
         closeModal('detailModal');
         state.currentDetail = null;
         await loadMedia();
       } catch (e) {
-        showToast(e.message, 'error');
+        console.error(e);
+        showToast(errMsg(e, 'Error al eliminar'), 'error');
       }
     });
   }
@@ -543,19 +731,25 @@
   async function deleteEpisode(epId) {
     confirmAction('Se eliminará este capítulo y su archivo. Esta acción no se puede deshacer.', async () => {
       try {
-        await api(`/api/episodes/${epId}`, { method: 'DELETE' });
+        const { data: ep, error: getErr } = await state.sb.from('episodes').select('*').eq('id', epId).single();
+        if (getErr) throw getErr;
+        const { error: delErr } = await state.sb.from('episodes').delete().eq('id', epId);
+        if (delErr) throw delErr;
+        if (ep && ep.file_path) {
+          await state.sb.storage.from('media-files').remove([ep.file_path]);
+        }
         showToast('Capítulo eliminado', 'success');
         closeModal('confirmModal');
         if (state.currentDetail) await openDetail(state.currentDetail.id);
       } catch (e) {
-        showToast(e.message, 'error');
+        console.error(e);
+        showToast(errMsg(e, 'Error al eliminar capítulo'), 'error');
       }
     });
   }
 
   // ---------- Events ----------
   function bindEvents() {
-    // Brand home
     $('brandHome').addEventListener('click', () => {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       state.filter = 'all';
@@ -568,7 +762,6 @@
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('brandHome').click(); }
     });
 
-    // Search
     let searchTimer = null;
     $('searchInput').addEventListener('input', (e) => {
       clearTimeout(searchTimer);
@@ -578,7 +771,6 @@
       }, 250);
     });
 
-    // Filters
     qsa('.filter-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         state.filter = btn.getAttribute('data-filter') || 'all';
@@ -587,49 +779,21 @@
       });
     });
 
-    // Admin button
     $('adminBtn').addEventListener('click', handleAdminButton);
 
-    // Add button
     $('addBtn').addEventListener('click', () => {
+      if (!requireConfig() || !state.isAdmin) return;
       resetAddForm();
       openModal('addModal');
     });
 
-    // Login
-    $('loginForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const err = $('loginError');
-      err.textContent = '';
-      const fd = new FormData(e.target);
-      const username = String(fd.get('username') || '').trim();
-      const password = String(fd.get('password') || '');
-      if (!username || !password) { err.textContent = 'Completa usuario y contraseña.'; return; }
-      try {
-        await api('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
-        });
-        state.isAdmin = true;
-        state.user = { username };
-        syncAuthUI();
-        closeModal('loginModal');
-        showToast('Sesión iniciada como administrador', 'success');
-        if (state.currentDetail) openDetail(state.currentDetail.id);
-      } catch (e2) {
-        err.textContent = e2.message || 'No se pudo iniciar sesión.';
-      }
-    });
-
-    // Add form
+    $('loginForm').addEventListener('submit', handleLogin);
     $('addType').addEventListener('change', syncAddTypeFields);
     $('episodesInput').addEventListener('change', (e) => renderEpisodesPreview(e.target, $('episodesPreview')));
     $('moreEpisodesInput').addEventListener('change', (e) => renderEpisodesPreview(e.target, $('moreEpisodesPreview')));
     $('addForm').addEventListener('submit', handleAddSubmit);
     $('addEpisodesForm').addEventListener('submit', handleAddEpisodesSubmit);
 
-    // Grid click (delegation)
     $('grid').addEventListener('click', (e) => {
       const card = e.target.closest('.card[data-id]');
       if (card) openDetail(card.getAttribute('data-id'));
@@ -641,11 +805,10 @@
       }
     });
 
-    // Detail modal actions (delegation)
     $('detailContent').addEventListener('click', (e) => {
-      const playMovie = e.target.closest('#playMovieBtn');
-      if (playMovie) {
-        playMovie(playMovie.getAttribute('data-url'), playMovie.getAttribute('data-title'));
+      const playMovieBtn = e.target.closest('#playMovieBtn');
+      if (playMovieBtn) {
+        playMovie(playMovieBtn.getAttribute('data-url'), playMovieBtn.getAttribute('data-title'));
         return;
       }
       const playFirst = e.target.closest('#playFirstEpBtn');
@@ -655,28 +818,15 @@
         return;
       }
       const addMore = e.target.closest('#addMoreEpisodesBtn');
-      if (addMore) {
-        openAddEpisodesModal(addMore.getAttribute('data-id'));
-        return;
-      }
+      if (addMore) { openAddEpisodesModal(addMore.getAttribute('data-id')); return; }
       const delMedia = e.target.closest('#deleteMediaBtn');
-      if (delMedia) {
-        deleteMedia(delMedia.getAttribute('data-id'), delMedia.getAttribute('data-title'));
-        return;
-      }
+      if (delMedia) { deleteMedia(delMedia.getAttribute('data-id'), delMedia.getAttribute('data-title')); return; }
       const playEp = e.target.closest('[data-action="play-ep"]');
-      if (playEp) {
-        playEpisode(playEp.getAttribute('data-url'), playEp.getAttribute('data-title'), playEp.getAttribute('data-num'));
-        return;
-      }
+      if (playEp) { playEpisode(playEp.getAttribute('data-url'), playEp.getAttribute('data-title'), playEp.getAttribute('data-num')); return; }
       const delEp = e.target.closest('[data-action="delete-ep"]');
-      if (delEp) {
-        deleteEpisode(delEp.getAttribute('data-ep-id'));
-        return;
-      }
+      if (delEp) { deleteEpisode(delEp.getAttribute('data-ep-id')); return; }
     });
 
-    // Modal close handlers
     document.addEventListener('click', (e) => {
       const closeTarget = e.target.closest('[data-close]');
       if (closeTarget) {
@@ -685,7 +835,6 @@
       }
     });
 
-    // Confirm modal
     $('confirmOkBtn').addEventListener('click', async () => {
       if (typeof state.confirmAction === 'function') {
         const fn = state.confirmAction;
@@ -694,7 +843,6 @@
       }
     });
 
-    // Escape closes topmost modal
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         const open = qsa('.modal.show');
@@ -712,12 +860,21 @@
     });
   }
 
-  // ---------- Init ----------
   async function init() {
     bindEvents();
     syncFilterButtons();
-    await loadMe();
+    initSupabase();
+    await loadSession();
     await loadMedia();
+
+    // keep session in sync
+    if (state.sb) {
+      state.sb.auth.onAuthStateChange((_event, session) => {
+        state.user = session ? session.user : null;
+        state.isAdmin = !!state.user;
+        syncAuthUI();
+      });
+    }
   }
 
   if (document.readyState === 'loading') {

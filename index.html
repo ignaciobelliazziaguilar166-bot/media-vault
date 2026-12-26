@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -41,7 +41,7 @@
           <path d="M12 3L19 6V11C19 15.4 16.2 18.9 12 20C7.8 18.9 5 15.4 5 11V6L12 3Z" stroke="currentColor" stroke-width="1.4"/>
           <path d="M9.5 12L11.2 13.7L14.8 10.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span id="adminBtnText">Admin</span>
+        <span id="adminBtnText">Entrar</span>
       </button>
     </div>
   </header>
@@ -52,6 +52,14 @@
       <h1 class="hero-title">Tu universo de <span class="accent">historias</span>.</h1>
       <p class="hero-sub">Películas, series y libros en un solo lugar. Ordenado, privado y siempre a mano.</p>
     </section>
+
+    <div id="configBanner" class="config-banner hidden">
+      <div class="config-banner-inner">
+        <strong>Falta configurar la base de datos.</strong>
+        Abre <code>public/config.js</code>, pega tu <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code>, y ejecuta <code>supabase.sql</code> en el SQL Editor de Supabase.
+        <span class="config-banner-muted">La guía completa está en el README.</span>
+      </div>
+    </div>
 
     <section class="toolbar">
       <div class="filters" role="tablist" aria-label="Filtrar por tipo">
@@ -83,12 +91,12 @@
         </svg>
       </div>
       <h3>Nada por aquí todavía</h3>
-      <p id="emptyMsg">Cuando agregues contenido, aparecerá en esta colección.</p>
+      <p id="emptyMsg">Inicia sesión como administrador para agregar contenido.</p>
     </div>
   </main>
 
   <footer class="footer">
-    <p>MediaVault <span class="footer-dot">·</span> Tu biblioteca personal, en privado.</p>
+    <p>MediaVault <span class="footer-dot">·</span> Tu biblioteca personal.</p>
   </footer>
 
   <!-- Detail Modal -->
@@ -119,7 +127,7 @@
       <form id="loginForm" class="form" novalidate>
         <label class="field">
           <span class="field-label">Usuario</span>
-          <input class="input" type="text" name="username" autocomplete="username" required placeholder="Tu usuario" />
+          <input class="input" type="text" name="username" autocomplete="username" required placeholder="admin" />
         </label>
         <label class="field">
           <span class="field-label">Contraseña</span>
@@ -128,7 +136,7 @@
         <p id="loginError" class="form-error" role="alert" aria-live="polite"></p>
         <button type="submit" class="btn btn-primary btn-full">Entrar</button>
       </form>
-      <p class="modal-note">Las credenciales se configuran en el archivo <code>.env</code> del servidor.</p>
+      <p class="modal-note">El acceso se valida contra la base de datos (Supabase Auth). La contraseña no se guarda en el código.</p>
     </div>
   </div>
 
@@ -275,6 +283,8 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

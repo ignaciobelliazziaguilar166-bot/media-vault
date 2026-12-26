@@ -1,76 +1,76 @@
 # MediaVault
 
-Gestor personal de **películas, series y libros** con panel de administración, subida de archivos y base de datos SQLite.
+Gestor web de **películas, series y libros** (tema oscuro) con panel de administración y base de datos real en la nube (Supabase).  
+No usa tu PC como base de datos: los datos y archivos se guardan en Supabase.
 
-## Características
+## Funciones
 
-- Catálogo con filtros (películas / series / libros) y búsqueda.
-- Panel de administración con inicio de sesión.
-- Subida de contenido:
-  - **Películas:** archivo `.mp4` + portada.
-  - **Series:** múltiples capítulos `.mp4` en una sola subida + portada (y opción de agregar más capítulos después).
-  - **Libros:** archivo `.pdf` + portada.
-- Reproducción de video en la propia página y visor de PDF integrado.
-- Base de datos SQLite para guardar la información y las modificaciones.
-- Tema oscuro (negros/grises) con acento cálido.
+- Catálogo con filtros (Películas / Series / Libros) y búsqueda.
+- Login de administrador (botón **Entrar**).
+- Admin puede:
+  - Subir películas (`.mp4`) + portada.
+  - Subir series con **varios capítulos `.mp4` a la vez** + portada.
+  - Agregar más capítulos a una serie existente.
+  - Subir libros (`.pdf`) + portada.
+  - Eliminar contenido/capítulos.
+- Reproducción de video en la página y visor de PDF integrado.
+- Todo se guarda en **Supabase** (Postgres + Storage).
 
-## Requisitos
+## Importante sobre seguridad (léelo)
 
-- Node.js 18+ (probado con Node 20)
-- npm
+- La página es estática (GitHub Pages). **No es posible ocultar “la contraseña” dentro del código fuente de una web estática**: si el navegador la usara, cualquiera podría verla.
+- La forma segura (y la que usa este proyecto) es: la contraseña **NO está en el código**. El login se valida contra **Supabase Auth**. En el repo solo va la `anon key` pública; la seguridad real la dan las políticas (RLS) y tu usuario/contraseña en Supabase.
+- Con la configuración incluida, el **catálogo es público** (cualquiera con el link puede verlo) y **solo el admin autenticado** puede subir/modificar/borrar.
 
-## Instalación
+## Configuración (una sola vez)
 
-```bash
-npm install
+### 1) Crear proyecto en Supabase
+1. Entra a https://supabase.com y crea un proyecto (plan gratuito).
+2. Ve a **Project Settings > API** y copia:
+   - **Project URL**
+   - **anon public key**
+
+### 2) Crear la base de datos y el storage
+1. En Supabase, abre **SQL Editor**.
+2. Copia y ejecuta el contenido de `supabase.sql` (está en este repo).
+
+Esto crea las tablas (`media`, `episodes`, `files`), las políticas de seguridad (RLS) y los buckets de Storage (`covers`, `media-files`).
+
+### 3) Crear el usuario admin
+1. En Supabase ve a **Authentication > Users > Add user**.
+2. Crea un usuario con el **email y contraseña que tú elijas**.
+3. En `config.js`, pon ese mismo email en `ADMIN_EMAIL`.
+
+> La página permite escribir `admin` como usuario y lo convierte internamente al email configurado en `ADMIN_EMAIL` (para que el login sea más simple). Si prefieres, puedes iniciar sesión escribiendo directamente el email.
+
+### 4) Conectar la web con tu Supabase
+Edita `config.js` y pega tus valores:
+
+```js
+window.APP_CONFIG = {
+  SUPABASE_URL: "https://TU-PROYECTO.supabase.co",
+  SUPABASE_ANON_KEY: "TU_ANON_PUBLIC_KEY",
+  ADMIN_EMAIL: "admin@mediavault.local"
+};
 ```
 
-## Configuración
+## Publicarlo (sin localhost) con GitHub Pages
 
-1. Copia el archivo de ejemplo y edita tus credenciales:
-
-```bash
-cp .env.example .env
-```
-
-2. Edita `.env`:
-
-```env
-PORT=3000
-SESSION_SECRET=un-secreto-largo-y-aleatorio
-ADMIN_USER=tu_usuario
-ADMIN_PASSWORD=tu_contraseña_segura
-```
-
-> **Importante:** el archivo `.env` está en `.gitignore` y **no se sube** al repositorio. Nunca publiques tus credenciales.
+1. Sube estos archivos al repo (rama `main`).
+2. En GitHub: **Settings > Pages**.
+3. En "Build and deployment": Source = **Deploy from a branch**.
+4. Branch: `main` / folder: `/ (root)` y guarda.
+5. Tu web quedará en una URL como:
+   `https://<tu-usuario>.github.io/media-vault/`
 
 ## Uso
 
-```bash
-npm start
-```
-
-Abre: [http://localhost:3000](http://localhost:3000)
-
-- Pulsa **Admin** para iniciar sesión y poder agregar/eliminar contenido.
-- El botón **Agregar** aparece solo cuando estás autenticado como admin.
-
-## Estructura
-
-```
-media-manager/
-├── server.js          # Backend (Express + SQLite + subidas)
-├── public/            # Frontend (HTML/CSS/JS)
-├── data/              # Base de datos SQLite (se crea sola, no se sube a git)
-├── uploads/           # Archivos subidos (no se suben a git)
-│   ├── covers/
-│   └── files/
-├── .env.example       # Plantilla de configuración (sin secretos)
-└── .env               # Tu configuración real (ignorada por git)
-```
+- Abre la web publicada.
+- Pulsa **Entrar** (usuario: `admin`, contraseña: la que definiste en Supabase).
+- Usa **Agregar** para subir películas, series o libros.
+- Para series: selecciona varios `.mp4` a la vez (se ordenan por nombre).
 
 ## Notas
 
-- Límite de subida por archivo: **2 GB** (ajustable en `server.js`).
-- Los archivos subidos y la base de datos se guardan localmente en `uploads/` y `data/`.
-- Para uso personal/local. Si lo expones a internet, ponlo detrás de HTTPS y un proxy (Nginx/Caddy) y usa credenciales fuertes.
+- Límite de tamaño de archivos: depende de tu plan/configuración de Supabase Storage (el plan gratuito suele ser suficiente para pruebas; videos grandes pueden requerir plan superior).
+- Los archivos y la base de datos quedan en tu proyecto de Supabase, no en tu computadora.
