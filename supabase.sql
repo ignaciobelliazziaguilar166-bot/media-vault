@@ -113,3 +113,8 @@ create policy "Auth update media files" on storage.objects for update to authent
 
 drop policy if exists "Auth delete media files" on storage.objects;
 create policy "Auth delete media files" on storage.objects for delete to authenticated using (bucket_id = 'media-files');
+
+-- 4) Permisos para la API (necesario para que la web pueda leer/escribir con RLS)
+grant usage on schema public to anon, authenticated;
+grant select on table public.media, public.episodes, public.files to anon, authenticated;
+grant insert, update, delete on table public.media, public.episodes, public.files to authenticated;
