@@ -68,6 +68,7 @@
   function closeModal(id) {
     const m = $(id);
     if (!m) return;
+    if (id === 'detailModal' && window.MediaViewer) window.MediaViewer.destroy();
     m.classList.remove('show');
     m.setAttribute('aria-hidden', 'true');
     if (!qsa('.modal.show').length) document.body.style.overflow = '';
@@ -351,52 +352,11 @@
       : `<p class="detail-desc muted">Sin descripción.</p>`;
 
     let actions = '';
-    if (item.type === 'movie' && item.files && item.files[0]) {
-      actions += `<button class="btn btn-primary" id="playMovieBtn" data-url="${escapeHtml(item.files[0].url)}" data-title="${escapeHtml(item.title)}">Reproducir</button>`;
-      actions += `<a class="btn btn-ghost" href="${escapeHtml(item.files[0].url)}" target="_blank" rel="noopener">Abrir / Descargar</a>`;
-    } else if (item.type === 'book' && item.files && item.files[0]) {
-      actions += `<a class="btn btn-primary" href="${escapeHtml(item.files[0].url)}" target="_blank" rel="noopener">Abrir PDF</a>`;
-      actions += `<a class="btn btn-ghost" href="${escapeHtml(item.files[0].url)}" download>Descargar</a>`;
-    } else if (item.type === 'series') {
-      if ((item.episodes || []).length) {
-        actions += `<button class="btn btn-primary" id="playFirstEpBtn">Reproducir desde el inicio</button>`;
-      }
-      if (state.isAdmin) {
+    if (state.isAdmin) {
+      if (item.type === 'series') {
         actions += `<button class="btn btn-ghost" id="addMoreEpisodesBtn" data-id="${item.id}">Agregar capítulos</button>`;
       }
-    }
-    if (state.isAdmin) {
       actions += `<button class="btn btn-ghost" id="deleteMediaBtn" data-id="${item.id}" data-title="${escapeHtml(item.title)}" style="margin-left:auto; color:#e6a0a0; border-color:#5a3333;">Eliminar</button>`;
-    }
-
-    let extra = '';
-    if (item.type === 'series') {
-      extra += `
-        <div class="detail-section">
-          <div class="detail-section-title">
-            <span>Capítulos</span>
-            <span style="color:#7e7973; font-weight:500; letter-spacing:0;">${(item.episodes || []).length} en total</span>
-          </div>
-          <div class="episode-list" id="episodeList">
-            ${(item.episodes || []).length ? (item.episodes || []).map((ep, idx) => episodeHTML(ep, idx)).join('') : '<p style="color:#7e7973; font-size:14px; padding:10px 0;">No hay capítulos todavía.</p>'}
-          </div>
-          <div id="seriesPlayerWrap" class="player-wrap hidden" style="margin-top:20px;">
-            <video id="seriesPlayer" controls preload="metadata"></video>
-            <div class="player-label">Reproduciendo: <strong id="seriesPlayerLabel">—</strong></div>
-          </div>
-        </div>`;
-    } else if (item.type === 'movie') {
-      extra += `
-        <div id="moviePlayerWrap" class="player-wrap hidden">
-          <video id="moviePlayer" controls preload="metadata"></video>
-          <div class="player-label">Reproduciendo: <strong id="moviePlayerLabel">${escapeHtml(item.title)}</strong></div>
-        </div>`;
-    } else if (item.type === 'book' && item.files && item.files[0]) {
-      extra += `
-        <div class="detail-section">
-          <div class="detail-section-title"><span>Lectura</span></div>
-          <iframe class="book-frame" src="${escapeHtml(item.files[0].url)}" title="Vista previa del libro"></iframe>
-        </div>`;
     }
 
     container.innerHTML = `
@@ -407,49 +367,40 @@
         ${metaHTML ? `<div class="detail-meta">${metaHTML}</div>` : ''}
         ${desc}
         ${actions ? `<div class="detail-actions">${actions}</div>` : ''}
-        ${extra}
-      </div>`;
-  }
+      </div>
+      <div id="detailViewer" class="detail-viewer"></div>`;
 
-  function episodeHTML(ep, idx) {
-    const num = ep.episode_number || (idx + 1);
-    return `
-      <div class="episode-item" data-ep-id="${ep.id}" data-url="${escapeHtml(ep.url)}" data-title="${escapeHtml(ep.title)}" data-num="${num}">
-        <span class="ep-num">${String(num).padStart(2, '0')}</span>
-        <span class="ep-title" title="${escapeHtml(ep.title)}">${escapeHtml(ep.title)}</span>
-        <button class="ep-play" data-action="play-ep" data-url="${escapeHtml(ep.url)}" data-title="${escapeHtml(ep.title)}" data-num="${num}">Reproducir</button>
-        ${state.isAdmin ? `<button class="icon-btn" data-action="delete-ep" data-ep-id="${ep.id}" aria-label="Eliminar capítulo" title="Eliminar capítulo">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M6 7L7 19H17L18 7M9 7V5H15V7M5 7H19" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-        </button>` : ''}
-      </div>`;
-  }
-
-  // ---------- Detail interactions ----------
-  function playEpisode(url, title, num) {
-    const wrap = $('seriesPlayerWrap');
-    const player = $('seriesPlayer');
-    const label = $('seriesPlayerLabel');
-    if (!wrap || !player) return;
-    wrap.classList.remove('hidden');
-    player.src = url;
-    player.play().catch(() => { /* autoplay may be blocked */ });
-    label.textContent = `Capítulo ${num}: ${title}`;
-    qsa('.episode-item', $('episodeList')).forEach(el => {
-      el.classList.toggle('playing', el.getAttribute('data-url') === url && el.getAttribute('data-num') === String(num));
-    });
-    wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
-  function playMovie(url, title) {
-    const wrap = $('moviePlayerWrap');
-    const player = $('moviePlayer');
-    const label = $('moviePlayerLabel');
-    if (!wrap || !player) return;
-    wrap.classList.remove('hidden');
-    player.src = url;
-    player.play().catch(() => {});
-    label.textContent = title;
-    wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // Mount our own viewer inside the page (no generic controls, no external tab)
+    const viewerEl = $('detailViewer');
+    if (item.type === 'movie' && item.files && item.files[0]) {
+      window.MediaViewer.mountVideo(viewerEl, {
+        mediaId: item.id,
+        title: item.title,
+        kicker: 'PELÍCULA · MEDIAVAULT',
+        url: item.files[0].url
+      });
+    } else if (item.type === 'series' && (item.episodes || []).length) {
+      let startIndex = 0;
+      try {
+        const saved = parseInt(localStorage.getItem('mv_last_ep_' + item.id) || '0', 10);
+        if (saved >= 0 && saved < item.episodes.length) startIndex = saved;
+      } catch (_) {}
+      window.MediaViewer.mountVideo(viewerEl, {
+        mediaId: item.id,
+        title: item.title,
+        kicker: 'SERIE · MEDIAVAULT',
+        episodes: item.episodes,
+        startIndex,
+        canEdit: state.isAdmin,
+        onDeleteEpisode: (epId) => deleteEpisode(epId)
+      });
+    } else if (item.type === 'book' && item.files && item.files[0]) {
+      window.MediaViewer.mountPdf(viewerEl, {
+        mediaId: item.id,
+        title: item.title,
+        url: item.files[0].url
+      });
+    }
   }
 
   // ---------- Upload helpers ----------
@@ -806,25 +757,10 @@
     });
 
     $('detailContent').addEventListener('click', (e) => {
-      const playMovieBtn = e.target.closest('#playMovieBtn');
-      if (playMovieBtn) {
-        playMovie(playMovieBtn.getAttribute('data-url'), playMovieBtn.getAttribute('data-title'));
-        return;
-      }
-      const playFirst = e.target.closest('#playFirstEpBtn');
-      if (playFirst && state.currentDetail && state.currentDetail.episodes && state.currentDetail.episodes.length) {
-        const ep = state.currentDetail.episodes[0];
-        playEpisode(ep.url, ep.title, ep.episode_number || 1);
-        return;
-      }
       const addMore = e.target.closest('#addMoreEpisodesBtn');
       if (addMore) { openAddEpisodesModal(addMore.getAttribute('data-id')); return; }
       const delMedia = e.target.closest('#deleteMediaBtn');
       if (delMedia) { deleteMedia(delMedia.getAttribute('data-id'), delMedia.getAttribute('data-title')); return; }
-      const playEp = e.target.closest('[data-action="play-ep"]');
-      if (playEp) { playEpisode(playEp.getAttribute('data-url'), playEp.getAttribute('data-title'), playEp.getAttribute('data-num')); return; }
-      const delEp = e.target.closest('[data-action="delete-ep"]');
-      if (delEp) { deleteEpisode(delEp.getAttribute('data-ep-id')); return; }
     });
 
     document.addEventListener('click', (e) => {
