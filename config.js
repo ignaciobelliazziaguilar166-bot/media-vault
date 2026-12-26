@@ -9,5 +9,7 @@ window.APP_CONFIG = {
   // Cuando el admin escribe "admin" como usuario, se usa este email en Supabase Auth.
   ADMIN_EMAIL: "admin@mediavault.local",
   // Opcional: URL del Worker de Cloudflare para videos grandes (ver README).
-  R2_URL: ""
+  R2_URL: "",
+  // ID de cliente OAuth de Google para guardar videos y libros en tu Drive (ver README).
+  GOOGLE_CLIENT_ID: ""
 };

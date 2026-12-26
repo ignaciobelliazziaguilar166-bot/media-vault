@@ -1653,3 +1653,7 @@ body.is-admin .card-delete { display: inline-flex; }
 .quick-list { display: flex; flex-direction: column; gap: 14px; max-height: 40vh; overflow-y: auto; }
 .quick-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; gap: 6px 8px; }
 .quick-row small { grid-column: 1 / -1; }
+
+/* Reproductor de Google Drive */
+.drive-frame { width: 100%; aspect-ratio: 16 / 9; min-height: 320px; border: 0; border-radius: 14px; background: #000; }
+.drive-episodes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

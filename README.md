@@ -89,3 +89,12 @@ Supabase gratis acepta hasta 50 MB por archivo. R2 incluye 10 GB al mes y permit
    npx wrangler deploy
    ```
 3. Copia la URL que muestra (`https://mediavault-files.TU-USUARIO.workers.dev`) en `R2_URL` dentro de `config.js`.
+
+## Guardar videos y libros en Google Drive (opcional, sin tarjeta)
+
+1. En https://console.cloud.google.com crea un proyecto y habilita **Google Drive API**.
+2. En **Google Auth Platform**, configura la app como **External** y agrega tu correo en **Test users**.
+3. En **Clients**, crea un cliente **Web application** con el origen `https://ignaciobelliazziaguilar166-bot.github.io`.
+4. Copia el **Client ID** en `GOOGLE_CLIENT_ID` dentro de `config.js`.
+
+Los archivos quedan visibles para quien tenga el enlace.

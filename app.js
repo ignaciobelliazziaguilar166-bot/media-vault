@@ -394,7 +394,10 @@
 
     // Mount our own viewer inside the page (no generic controls, no external tab)
     const viewerEl = $('detailViewer');
-    if (item.type === 'movie' && item.files && item.files[0]) {
+    const first = item.type === 'series' ? (item.episodes || [])[0] : (item.files || [])[0];
+    if (first && driveId(first.url)) {
+      mountDrive(viewerEl, item, state.isAdmin);
+    } else if (item.type === 'movie' && item.files && item.files[0]) {
       window.MediaViewer.mountVideo(viewerEl, {
         mediaId: item.id,
         title: item.title,
@@ -494,7 +497,113 @@
     }
   }
 
+  // ---------- Google Drive (videos y libros en el Drive del admin) ----------
+  const GOOGLE_CLIENT_ID = (CFG.GOOGLE_CLIENT_ID || '').trim();
+  const driveId = (url) => (String(url).match(/^https:\/\/drive\.google\.com\/file\/d\/([\w-]+)/) || [])[1];
+  let drive = { token: '', expires: 0 };
+
+  if (GOOGLE_CLIENT_ID) {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    document.head.appendChild(s);
+  }
+
+  // Llamar al inicio de un clic: la ventana de Google se bloquea si se abre tarde
+  function driveToken() {
+    if (drive.token && Date.now() < drive.expires) return Promise.resolve(drive.token);
+    return new Promise((resolve, reject) => {
+      if (!window.google) return reject(new Error('Google aún no carga. Intenta de nuevo.'));
+      const fail = () => reject(new Error('No se autorizó Google Drive.'));
+      window.google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: 'https://www.googleapis.com/auth/drive.file',
+        callback: (res) => {
+          if (!res.access_token) return fail();
+          drive = { token: res.access_token, expires: Date.now() + (res.expires_in - 60) * 1000 };
+          resolve(drive.token);
+        },
+        error_callback: fail
+      }).requestAccessToken();
+    });
+  }
+
+  async function driveApi(url, options = {}) {
+    const token = await driveToken();
+    const res = await fetch(url, {
+      ...options,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...options.headers }
+    });
+    if (!res.ok) throw new Error(`Google Drive respondió ${res.status}`);
+    return res;
+  }
+
+  function putChunk(url, chunk, range, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url);
+      xhr.setRequestHeader('Content-Range', range);
+      xhr.upload.onprogress = (e) => onProgress(e.loaded);
+      xhr.onload = () => ([200, 201, 308].includes(xhr.status)
+        ? resolve(xhr) : reject(new Error(`Google Drive respondió ${xhr.status}`)));
+      xhr.onerror = () => reject(new Error('Se cortó la conexión con Google Drive.'));
+      xhr.send(chunk);
+    });
+  }
+
+  async function uploadDrive(file) {
+    const CHUNK = 16 * 1024 * 1024;
+    const type = file.type || 'application/octet-stream';
+    const start = await driveApi('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+      method: 'POST',
+      headers: { 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(file.size) },
+      body: JSON.stringify({ name: file.name })
+    });
+    const session = start.headers.get('Location');
+    let done;
+    for (let from = 0; from < file.size; from += CHUNK) {
+      const to = Math.min(from + CHUNK, file.size);
+      done = await putChunk(session, file.slice(from, to), `bytes ${from}-${to - 1}/${file.size}`,
+        (sent) => showToast(`Subiendo a Drive ${file.name}: ${Math.round(((from + sent) / file.size) * 100)}%`));
+    }
+    const { id } = JSON.parse(done.responseText);
+    // Para que la página pueda reproducirlo
+    await driveApi(`https://www.googleapis.com/drive/v3/files/${id}/permissions`, {
+      method: 'POST', body: JSON.stringify({ role: 'reader', type: 'anyone' })
+    });
+    return `https://drive.google.com/file/d/${id}/preview`;
+  }
+
+  function mountDrive(container, item, canEdit) {
+    const list = item.type === 'series' ? item.episodes : item.files.slice(0, 1);
+    container.innerHTML = `<iframe class="drive-frame" allow="autoplay; fullscreen" allowfullscreen></iframe>
+      <div class="drive-episodes"></div>`;
+    const frame = container.querySelector('iframe');
+    frame.src = list[0].url;
+    if (item.type !== 'series') return;
+    const box = container.querySelector('.drive-episodes');
+    list.forEach((ep, i) => {
+      const play = document.createElement('button');
+      play.className = 'btn btn-ghost';
+      play.textContent = `${ep.episode_number || i + 1}. ${ep.title}`;
+      play.onclick = () => { frame.src = ep.url; };
+      box.appendChild(play);
+      if (canEdit) {
+        const del = document.createElement('button');
+        del.className = 'btn btn-ghost';
+        del.textContent = 'Eliminar capítulo';
+        del.onclick = () => deleteEpisode(ep.id);
+        box.appendChild(del);
+      }
+    });
+  }
+
   async function removeFiles(bucket, paths) {
+    for (const id of paths.map(driveId).filter(Boolean)) {
+      // a la papelera de Drive, así se puede recuperar
+      await driveApi(`https://www.googleapis.com/drive/v3/files/${id}`, {
+        method: 'PATCH', body: JSON.stringify({ trashed: true })
+      }).catch(err => console.error(err));
+    }
     const own = paths.filter(p => !/^https?:/i.test(p));
     for (const url of paths.filter(isR2)) {
       await r2Fetch(url, { method: 'DELETE' }).catch(err => console.error(err));
@@ -503,6 +612,7 @@
   }
 
   async function uploadFile(bucket, path, file) {
+    if (GOOGLE_CLIENT_ID && bucket === 'media-files') return uploadDrive(file);
     if (isR2(path)) { await uploadR2(path, file); return path; }
     const { error } = await state.sb.storage.from(bucket).upload(path, file, {
       cacheControl: '3600',
@@ -516,6 +626,9 @@
   // ---------- Admin: create media ----------
   async function handleAddSubmit(e) {
     e.preventDefault();
+    if (GOOGLE_CLIENT_ID && state.isAdmin) {
+      try { await driveToken(); } catch (err) { $('addError').textContent = err.message; return; }
+    }
     const errorEl = $('addError');
     errorEl.textContent = '';
     if (!requireConfig()) { errorEl.textContent = 'Configura Supabase primero.'; return; }
@@ -571,8 +684,8 @@
       // 3) Upload main file or episodes
       if (type === 'movie') {
         setProgress('uploadProgress', 25, 'Subiendo película...');
-        const path = mediaPath(`movies/${mediaId}/${safeFileName(movieFile.name)}`);
-        await uploadFile('media-files', path, movieFile);
+        let path = mediaPath(`movies/${mediaId}/${safeFileName(movieFile.name)}`);
+        path = await uploadFile('media-files', path, movieFile);
         uploadedPaths.push({ bucket: 'media-files', path });
         setProgress('uploadProgress', 90, 'Guardando registro...');
         const { error: fErr } = await state.sb.from('files').insert({
@@ -581,8 +694,8 @@
         if (fErr) throw fErr;
       } else if (type === 'book') {
         setProgress('uploadProgress', 25, 'Subiendo libro...');
-        const path = mediaPath(`books/${mediaId}/${safeFileName(bookFile.name)}`);
-        await uploadFile('media-files', path, bookFile);
+        let path = mediaPath(`books/${mediaId}/${safeFileName(bookFile.name)}`);
+        path = await uploadFile('media-files', path, bookFile);
         uploadedPaths.push({ bucket: 'media-files', path });
         setProgress('uploadProgress', 90, 'Guardando registro...');
         const { error: fErr } = await state.sb.from('files').insert({
@@ -595,8 +708,8 @@
           const file = episodeFiles[i];
           const pct = 20 + Math.round(((i) / total) * 70);
           setProgress('uploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
-          const path = mediaPath(`series/${mediaId}/${safeFileName(file.name)}`);
-          await uploadFile('media-files', path, file);
+          let path = mediaPath(`series/${mediaId}/${safeFileName(file.name)}`);
+          path = await uploadFile('media-files', path, file);
           uploadedPaths.push({ bucket: 'media-files', path });
           const epTitle = file.name.replace(/\.[^.]+$/, '');
           const { error: epErr } = await state.sb.from('episodes').insert({
@@ -645,6 +758,9 @@
 
   async function handleAddEpisodesSubmit(e) {
     e.preventDefault();
+    if (GOOGLE_CLIENT_ID && state.isAdmin) {
+      try { await driveToken(); } catch (err) { $('addEpisodesError').textContent = err.message; return; }
+    }
     const errorEl = $('addEpisodesError');
     errorEl.textContent = '';
     if (!requireConfig()) { errorEl.textContent = 'Configura Supabase primero.'; return; }
@@ -676,8 +792,8 @@
         const file = files[i];
         const pct = Math.round((i / total) * 100);
         setProgress('moreUploadProgress', pct, `Subiendo capítulo ${i + 1} de ${total}...`);
-        const path = mediaPath(`series/${seriesId}/${safeFileName(file.name)}`);
-        await uploadFile('media-files', path, file);
+        let path = mediaPath(`series/${seriesId}/${safeFileName(file.name)}`);
+        path = await uploadFile('media-files', path, file);
         const epTitle = file.name.replace(/\.[^.]+$/, '');
         const { error: epErr } = await state.sb.from('episodes').insert({
           media_id: seriesId,
@@ -714,6 +830,7 @@
   async function deleteMedia(id, title) {
     confirmAction(`Se eliminará "${title}" y todos sus archivos asociados. Esta acción no se puede deshacer.`, async () => {
       try {
+        if (GOOGLE_CLIENT_ID) await driveToken();
         // fetch related files/episodes to remove from storage
         const [epRes, fileRes, mediaRes] = await Promise.all([
           state.sb.from('episodes').select('file_path').eq('media_id', id),
@@ -759,6 +876,7 @@
   async function deleteEpisode(epId) {
     confirmAction('Se eliminará este capítulo y su archivo. Esta acción no se puede deshacer.', async () => {
       try {
+        if (GOOGLE_CLIENT_ID) await driveToken();
         const { data: ep, error: getErr } = await state.sb.from('episodes').select('*').eq('id', epId).single();
         if (getErr) throw getErr;
         const { error: delErr } = await state.sb.from('episodes').delete().eq('id', epId);
@@ -875,7 +993,7 @@
       const mb = x.file.size / 1048576;
       const notes = [typeLabel(x.type), `${mb.toFixed(1)} MB`];
       if (quick.covers.has(baseName(x.file.name))) notes.push('con portada');
-      if (mb > 50 && !R2_URL) notes.push('⚠ supera 50 MB, el plan gratis de Supabase la rechaza');
+      if (mb > 50 && !R2_URL && !GOOGLE_CLIENT_ID) notes.push('⚠ supera 50 MB, el plan gratis de Supabase la rechaza');
       if (x.status) notes.push(x.status);
       return `
         <div class="quick-row">
@@ -935,8 +1053,8 @@
         .select().single();
       if (error) throw error;
       mediaId = row.id;
-      const path = mediaPath(`${type === 'movie' ? 'movies' : 'books'}/${mediaId}/${safeFileName(file.name)}`);
-      await uploadFile('media-files', path, file);
+      let path = mediaPath(`${type === 'movie' ? 'movies' : 'books'}/${mediaId}/${safeFileName(file.name)}`);
+      path = await uploadFile('media-files', path, file);
       uploaded.push(['media-files', path]);
       const { error: fErr } = await state.sb.from('files').insert({ media_id: mediaId, file_path: path, original_name: file.name, kind: 'main' });
       if (fErr) throw fErr;
@@ -949,6 +1067,9 @@
 
   async function handleQuickSubmit() {
     if (quick.busy || !state.isAdmin || !quick.entries.length) return;
+    if (GOOGLE_CLIENT_ID) {
+      try { await driveToken(); } catch (err) { $('quickStatus').textContent = err.message; return; }
+    }
     quick.busy = true;
     const pending = quick.entries.slice();
     const total = pending.length;
