@@ -5,7 +5,7 @@
  */
 window.APP_CONFIG = {
   SUPABASE_URL: "https://vfqzjktslchnbqeemmya.supabase.co",
-  SUPABASE_ANON_KEY: "PEGA_AQUI_TU_ANON_PUBLIC_KEY",
+  SUPABASE_ANON_KEY: "sb_publishable__1JRuqq9aBB1LDxjhmdcOQ_S2-8oP_B",
   // Cuando el admin escribe "admin" como usuario, se usa este email en Supabase Auth.
   ADMIN_EMAIL: "admin@mediavault.local"
 };
