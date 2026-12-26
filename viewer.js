@@ -468,7 +468,7 @@
             <div class="mv-reader-state" id="mvReaderState">
               ${ICONS.spinner}<span>Abriendo libro...</span>
             </div>
-            <div class="mv-page-wrap" id="mvPageWrap">
+            <div class="mv-page-wrap hidden" id="mvPageWrap">
               <canvas id="mvPdfCanvas"></canvas>
             </div>
           </div>
