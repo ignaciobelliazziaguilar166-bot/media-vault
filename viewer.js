@@ -24,6 +24,9 @@
     spinner: '<div class="mv-spinner"><span></span><span></span><span></span></div>'
   };
 
+  const $ = (id) => document.getElementById(id);
+  const qsa = (sel, ctx = document) => Array.from(ctx.querySelectorAll(sel));
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -43,6 +46,12 @@
 
   function pct(val, total) {
     return total ? Math.min(100, Math.max(0, (val / total) * 100)) : 0;
+  }
+
+  // Los atajos solo actúan si el visor está en el modal de más arriba
+  function isTopModal(el) {
+    const open = qsa('.modal.show');
+    return open[open.length - 1] === el.closest('.modal');
   }
 
   let cleanupFn = null;
@@ -190,6 +199,7 @@
     }
 
     function loadSource(url, title, index) {
+      loader.innerHTML = `${ICONS.spinner}<span>Cargando...</span>`;
       loader.classList.remove('hidden');
       bigPlay.classList.add('hidden');
       topTitle.textContent = title;
@@ -353,15 +363,17 @@
       });
     }
 
-    document.addEventListener('fullscreenchange', () => {
+    function onFullscreenChange() {
       fullBtn.innerHTML = document.fullscreenElement ? ICONS.exitFull : ICONS.full;
-    });
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange);
 
     function onKey(e) {
       if (isDestroyed) return;
       const tag = (document.activeElement && document.activeElement.tagName) || '';
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
-      if (e.target && e.target.closest('.modal') !== root.closest('.modal')) return;
+      if (!isTopModal(root)) return;
+      if (e.code === 'Space' && ['BUTTON', 'A'].includes(tag)) return;
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (e.code === 'ArrowLeft') { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - 10); showControls(); }
       else if (e.code === 'ArrowRight') { e.preventDefault(); video.currentTime = Math.min(video.duration || 0, video.currentTime + 10); showControls(); }
@@ -390,6 +402,7 @@
     cleanupFn = () => {
       isDestroyed = true;
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       clearTimeout(hideTimer);
       video.pause();
       video.removeAttribute('src');
@@ -456,7 +469,7 @@
             <button class="mv-rbtn" id="mvZoomIn" title="Acercar (+)">${ICONS.zoomIn}</button>
             <button class="mv-rbtn" id="mvRotate" title="Rotar">${ICONS.rotate}</button>
             <button class="mv-rbtn" id="mvReaderFull" title="Pantalla completa">${ICONS.full}</button>
-            <a class="mv-rbtn" href="${esc(url)}" download title="Descargar PDF">${ICONS.download}</a>
+            <a class="mv-rbtn" href="${esc(url + (url.includes('?') ? '&' : '?') + 'download=')}" download title="Descargar PDF">${ICONS.download}</a>
           </div>
         </div>
         <div class="mv-reader-body">
@@ -493,6 +506,7 @@
     let fitMode = true;
     let rotation = 0;
     let renderTask = null;
+    let renderSeq = 0;
     let isDestroyed = false;
     let thumbObserver = null;
 
@@ -504,9 +518,11 @@
 
     async function renderPage() {
       if (!pdf || isDestroyed) return;
+      const seq = ++renderSeq;
       try {
         if (renderTask) { renderTask.cancel(); renderTask = null; }
         const page = await pdf.getPage(currentPage);
+        if (seq !== renderSeq || isDestroyed) return;
         const baseViewport = page.getViewport({ scale: 1 });
         const availableWidth = Math.max(280, scroll.clientWidth - 72);
         const fitScale = availableWidth / baseViewport.width;
@@ -524,6 +540,7 @@
         const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null;
         renderTask = page.render({ canvasContext: ctx, viewport, transform });
         await renderTask.promise;
+        if (seq !== renderSeq) return;
         renderTask = null;
 
         setState('');
@@ -541,6 +558,7 @@
     }
 
     function goToPage(n) {
+      if (!pdf) return;
       const target = Math.min(pdf.numPages, Math.max(1, Number(n) || 1));
       if (target === currentPage && pageWrap.style.width) return;
       currentPage = target;
@@ -639,7 +657,7 @@
       if (isDestroyed) return;
       const tag = (document.activeElement && document.activeElement.tagName) || '';
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
-      if (e.target && e.target.closest('.modal') !== root.closest('.modal')) return;
+      if (!isTopModal(root)) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); goToPage(currentPage - 1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); goToPage(currentPage + 1); }
       else if (e.key === '+' || e.key === '=') setZoom(fitMode ? 1.25 : zoom + 0.2);
@@ -663,7 +681,8 @@
       if (isDestroyed) return;
       pageTotal.textContent = pdf.numPages;
       pageInput.max = pdf.numPages;
-      const saved = parseInt(localStorage.getItem('mv_book_page_' + opts.mediaId) || '1', 10);
+      let saved = 1;
+      try { saved = parseInt(localStorage.getItem('mv_book_page_' + opts.mediaId) || '1', 10); } catch (_) {}
       currentPage = Math.min(pdf.numPages, Math.max(1, saved || 1));
       buildThumbs();
       renderPage();

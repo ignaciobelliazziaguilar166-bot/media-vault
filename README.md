@@ -13,6 +13,8 @@ No usa tu PC como base de datos: los datos y archivos se guardan en Supabase.
   - Agregar más capítulos a una serie existente.
   - Subir libros (`.pdf`) + portada.
   - Eliminar contenido/capítulos.
+  - Editar título, año, género, descripción y portada.
+  - **Subida rápida**: arrastrar varios `.mp4` / `.pdf` a la vez.
 - Reproducción de video en la página y visor de PDF integrado.
 - Todo se guarda en **Supabase** (Postgres + Storage).
 

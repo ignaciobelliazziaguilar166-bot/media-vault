@@ -1619,3 +1619,37 @@ select.input option { background: #141416; color: #f2eee9; }
   .mv-rbtn { width: 32px; height: 32px; }
   .mv-page-box { height: 32px; }
 }
+
+/* Botón eliminar en tarjetas (solo admin) */
+.card-delete {
+  display: none;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid #5a3333;
+  background: rgba(30, 16, 16, 0.88);
+  color: #e6a0a0;
+  cursor: pointer;
+}
+.card-delete:hover, .card-delete:focus-visible { background: #c96161; color: #fff; }
+body.is-admin .card-delete { display: inline-flex; }
+
+/* Lector PDF en celular: la página ocupaba una columna de 0px */
+@media (max-width: 680px) {
+  .mv-reader-body, .mv-reader-body.thumbs-hidden { grid-template-columns: minmax(0, 1fr); }
+  #mvToggleSidebar { display: none; }
+}
+
+/* Subida rápida */
+.drop-zone { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 34px 16px; border: 2px dashed #444448; border-radius: 14px; cursor: pointer; text-align: center; }
+.drop-zone:hover { border-color: var(--accent-hover); background: #18181a; }
+.drop-zone span, .quick-row small { color: var(--ink-muted); font-size: 13px; }
+.quick-list { display: flex; flex-direction: column; gap: 14px; max-height: 40vh; overflow-y: auto; }
+.quick-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; gap: 6px 8px; }
+.quick-row small { grid-column: 1 / -1; }

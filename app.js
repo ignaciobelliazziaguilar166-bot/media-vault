@@ -68,7 +68,11 @@
   function closeModal(id) {
     const m = $(id);
     if (!m) return;
-    if (id === 'detailModal' && window.MediaViewer) window.MediaViewer.destroy();
+    if (id === 'quickModal' && quick.busy) { showToast('Espera a que termine la subida.'); return; }
+    if (id === 'detailModal') {
+      if (window.MediaViewer) window.MediaViewer.destroy();
+      state.currentDetail = null;
+    }
     m.classList.remove('show');
     m.setAttribute('aria-hidden', 'true');
     if (!qsa('.modal.show').length) document.body.style.overflow = '';
@@ -150,6 +154,8 @@
   function syncAuthUI() {
     const btnText = $('adminBtnText');
     const addBtn = $('addBtn');
+    document.body.classList.toggle('is-admin', state.isAdmin);
+    $('quickBtn').classList.toggle('hidden', !state.isAdmin);
     if (state.isAdmin) {
       btnText.textContent = 'Salir';
       addBtn.classList.remove('hidden');
@@ -209,7 +215,9 @@
   }
 
   // ---------- Data ----------
+  let loadSeq = 0; // descarta respuestas viejas de búsquedas/filtros
   async function loadMedia() {
+    const seq = ++loadSeq;
     if (!state.sb) { state.items = []; renderGrid(); return; }
     try {
       let query = state.sb
@@ -220,7 +228,7 @@
 
       if (state.filter !== 'all') query = query.eq('type', state.filter);
       if (state.query) {
-        const q = state.query.replace(/[%_,]/g, ' ').trim();
+        const q = state.query.replace(/[%_,()"\\*]/g, ' ').trim();
         if (q) {
           // search across title/description/genre
           query = query.or(`title.ilike.%${q}%,description.ilike.%${q}%,genre.ilike.%${q}%`);
@@ -228,6 +236,7 @@
       }
 
       const { data, error } = await query;
+      if (seq !== loadSeq) return;
       if (error) throw error;
       state.items = (data || []).map(row => ({
         ...row,
@@ -235,6 +244,7 @@
       }));
       renderGrid();
     } catch (e) {
+      if (seq !== loadSeq) return;
       console.error(e);
       showToast('No se pudo cargar la colección: ' + errMsg(e, 'error'), 'error');
       renderGrid();
@@ -295,6 +305,9 @@
         <div class="card-cover">
           <span class="card-badge ${badgeClass(item.type)}">${escapeHtml(typeLabel(item.type))}</span>
           ${cover}
+          <button type="button" class="card-delete" data-delete-id="${item.id}" data-title="${escapeHtml(item.title)}" aria-label="Eliminar ${escapeHtml(item.title)}" title="Eliminar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 7L7 19H17L18 7M9 7V5H15V7M5 7H19" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
         </div>
         <div class="card-body">
           <p class="card-meta">${meta}</p>
@@ -334,6 +347,7 @@
 
   function renderDetail(item) {
     const container = $('detailContent');
+    if (window.MediaViewer) window.MediaViewer.destroy();
     const metaParts = [];
     if (item.year) metaParts.push(`<span>${escapeHtml(item.year)}</span>`);
     if (item.genre) metaParts.push(`<span>${escapeHtml(item.genre)}</span>`);
@@ -341,7 +355,7 @@
     const metaHTML = metaParts.join('<span class="dot"></span>');
 
     const poster = item.cover_url
-      ? `<img src="${escapeHtml(item.cover_url)}" alt="Portada de ${escapeHtml(item.title)}" onerror="this.parentNode.innerHTML='<div class=\\'detail-poster-fallback\\'><div class=\\'fallback-title\\'>${escapeHtml(item.title).replace(/'/g, "\\'")}</div></div>'">`
+      ? `<img src="${escapeHtml(item.cover_url)}" alt="Portada de ${escapeHtml(item.title)}">`
       : `<div class="detail-poster-fallback">
            <div class="fallback-icon" style="color:#8a7a68">${iconForType(item.type)}</div>
            <div class="fallback-title">${escapeHtml(item.title)}</div>
@@ -356,6 +370,7 @@
       if (item.type === 'series') {
         actions += `<button class="btn btn-ghost" id="addMoreEpisodesBtn" data-id="${item.id}">Agregar capítulos</button>`;
       }
+      actions += `<button class="btn btn-ghost" id="editMediaBtn">Editar</button>`;
       actions += `<button class="btn btn-ghost" id="deleteMediaBtn" data-id="${item.id}" data-title="${escapeHtml(item.title)}" style="margin-left:auto; color:#e6a0a0; border-color:#5a3333;">Eliminar</button>`;
     }
 
@@ -369,6 +384,13 @@
         ${actions ? `<div class="detail-actions">${actions}</div>` : ''}
       </div>
       <div id="detailViewer" class="detail-viewer"></div>`;
+
+    const posterImg = container.querySelector('.detail-poster img');
+    if (posterImg) {
+      posterImg.addEventListener('error', () => {
+        posterImg.parentNode.innerHTML = `<div class="detail-poster-fallback"><div class="fallback-title">${escapeHtml(item.title)}</div></div>`;
+      });
+    }
 
     // Mount our own viewer inside the page (no generic controls, no external tab)
     const viewerEl = $('detailViewer');
@@ -483,6 +505,7 @@
     setProgress('uploadProgress', 0, 'Preparando subida...');
 
     const uploadedPaths = []; // for cleanup on failure {bucket, path}
+    let createdId = null;
     try {
       // 1) Upload cover (optional)
       let coverPath = '';
@@ -502,6 +525,7 @@
         .single();
       if (mediaErr) throw mediaErr;
       const mediaId = mediaRow.id;
+      createdId = mediaId;
 
       // 3) Upload main file or episodes
       if (type === 'movie') {
@@ -553,8 +577,14 @@
       console.error(err);
       errorEl.textContent = errMsg(err, 'Error al subir el contenido.');
       setProgress('uploadProgress', 0, 'Error en la subida');
-      // Note: if media row was created but a later step failed, we leave it (user can delete it).
-      // Uploaded orphan files are harmless in storage; a full rollback would need service role.
+      // Deshacer lo que alcanzó a crearse (episodes/files caen en cascada)
+      try {
+        if (createdId) await state.sb.from('media').delete().eq('id', createdId);
+        for (const u of uploadedPaths) await state.sb.storage.from(u.bucket).remove([u.path]);
+        await loadMedia();
+      } catch (cleanupErr) {
+        console.error(cleanupErr);
+      }
     } finally {
       submitBtn.disabled = false;
     }
@@ -614,7 +644,10 @@
           file_path: path,
           episode_number: nextNum++
         });
-        if (epErr) throw epErr;
+        if (epErr) {
+          await state.sb.storage.from('media-files').remove([path]);
+          throw epErr;
+        }
       }
 
       setProgress('moreUploadProgress', 100, 'Completado');
@@ -647,17 +680,19 @@
           state.sb.from('media').select('cover_path').eq('id', id).single()
         ]);
 
+        const readErr = epRes.error || fileRes.error || mediaRes.error;
+        if (readErr) throw readErr;
+
         const mediaPaths = [
           ...((epRes.data || []).map(r => r.file_path)),
           ...((fileRes.data || []).map(r => r.file_path))
         ].filter(Boolean);
         const coverPath = mediaRes.data ? mediaRes.data.cover_path : '';
 
-        // delete db rows (episodes/files first for clarity; cascade also handles it)
-        await state.sb.from('episodes').delete().eq('media_id', id);
-        await state.sb.from('files').delete().eq('media_id', id);
-        const { error: delErr } = await state.sb.from('media').delete().eq('id', id);
+        // una sola operación: episodes y files se borran en cascada
+        const { data: deleted, error: delErr } = await state.sb.from('media').delete().eq('id', id).select('id');
         if (delErr) throw delErr;
+        if (!deleted || !deleted.length) throw new Error('No se eliminó. Vuelve a iniciar sesión.');
 
         // delete storage objects (best effort)
         if (mediaPaths.length) {
@@ -674,6 +709,7 @@
         await loadMedia();
       } catch (e) {
         console.error(e);
+        closeModal('confirmModal');
         showToast(errMsg(e, 'Error al eliminar'), 'error');
       }
     });
@@ -694,8 +730,238 @@
         if (state.currentDetail) await openDetail(state.currentDetail.id);
       } catch (e) {
         console.error(e);
+        closeModal('confirmModal');
         showToast(errMsg(e, 'Error al eliminar capítulo'), 'error');
       }
+    });
+  }
+
+  // ---------- Admin: edit ----------
+  function openEditModal() {
+    const item = state.currentDetail;
+    if (!item) return;
+    const form = $('editForm');
+    form.reset();
+    ['title', 'year', 'genre', 'description'].forEach(k => { form.elements[k].value = item[k] || ''; });
+    $('editError').textContent = '';
+    $('editSubmitBtn').disabled = false;
+    openModal('editModal');
+  }
+
+  async function handleEditSubmit(e) {
+    e.preventDefault();
+    const item = state.currentDetail;
+    if (!item || !state.isAdmin) return;
+    const form = e.target;
+    const changes = {};
+    ['title', 'year', 'genre', 'description'].forEach(k => { changes[k] = form.elements[k].value.trim(); });
+    if (!changes.title) { $('editError').textContent = 'El título es obligatorio.'; return; }
+
+    const btn = $('editSubmitBtn');
+    btn.disabled = true;
+    let newCover = '';
+    try {
+      const cover = form.elements.cover.files[0];
+      if (cover) {
+        newCover = `covers/${safeFileName(cover.name)}`;
+        await uploadFile('covers', newCover, cover);
+        changes.cover_path = newCover;
+      }
+      const { data, error } = await state.sb.from('media').update(changes).eq('id', item.id).select('id');
+      if (error) throw error;
+      if (!data || !data.length) throw new Error('No se guardó. Vuelve a iniciar sesión.');
+      if (newCover && item.cover_path) await state.sb.storage.from('covers').remove([item.cover_path]);
+      closeModal('editModal');
+      showToast('Cambios guardados', 'success');
+      await openDetail(item.id);
+      await loadMedia();
+    } catch (err) {
+      console.error(err);
+      if (newCover) await state.sb.storage.from('covers').remove([newCover]);
+      $('editError').textContent = errMsg(err, 'No se pudo guardar.');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- Admin: quick upload ----------
+  const quick = { entries: [], covers: new Map(), busy: false };
+  const baseName = (name) => name.replace(/\.[^.]+$/, '').toLowerCase();
+
+  function parseName(name) {
+    let text = name.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim();
+    let year = '';
+    // año entre paréntesis/corchetes, o al final: "Matrix (1999)" / "Matrix.1999"
+    const m = text.match(/[([]((?:19|20)\d{2})[)\]]/) || text.match(/\s((?:19|20)\d{2})$/);
+    if (m) {
+      year = m[1];
+      text = text.slice(0, m.index).trim() || text;
+    }
+    return { title: text.replace(/[\s-]+$/, ''), year };
+  }
+
+  function openQuickModal() {
+    if (!requireConfig() || !state.isAdmin) return;
+    if (!quick.busy) {
+      quick.entries = [];
+      quick.covers.clear();
+      renderQuickList();
+      $('quickStatus').textContent = '';
+    }
+    openModal('quickModal');
+  }
+
+  function addQuickFiles(fileList) {
+    if (quick.busy) return;
+    let ignored = 0;
+    Array.from(fileList || []).forEach(file => {
+      const ext = file.name.split('.').pop().toLowerCase();
+      if (['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)) {
+        quick.covers.set(baseName(file.name), file);
+      } else if (ext === 'mp4' || ext === 'pdf') {
+        if (quick.entries.some(x => x.file.name === file.name && x.file.size === file.size)) return;
+        quick.entries.push({ file, type: ext === 'mp4' ? 'movie' : 'book', ...parseName(file.name), status: '' });
+      } else {
+        ignored++;
+      }
+    });
+    $('quickStatus').textContent = ignored ? `Se ignoraron ${ignored} archivo(s): solo .mp4, .pdf e imágenes.` : '';
+    renderQuickList();
+  }
+
+  function renderQuickList() {
+    $('quickList').innerHTML = quick.entries.map((x, i) => {
+      const mb = x.file.size / 1048576;
+      const notes = [typeLabel(x.type), `${mb.toFixed(1)} MB`];
+      if (quick.covers.has(baseName(x.file.name))) notes.push('con portada');
+      if (mb > 50) notes.push('⚠ supera 50 MB, el plan gratis de Supabase la rechaza');
+      if (x.status) notes.push(x.status);
+      return `
+        <div class="quick-row">
+          <input class="input" data-i="${i}" data-field="title" value="${escapeHtml(x.title)}" aria-label="Título" />
+          <input class="input quick-year" data-i="${i}" data-field="year" value="${escapeHtml(x.year)}" placeholder="Año" maxlength="10" aria-label="Año" />
+          <button type="button" class="btn btn-ghost" data-remove="${i}" aria-label="Quitar">✕</button>
+          <small>${escapeHtml(notes.join(' · '))}</small>
+        </div>`;
+    }).join('');
+    $('quickSubmitBtn').disabled = quick.busy || !quick.entries.length;
+  }
+
+  // Portada automática: un fotograma del propio video
+  function videoFrame(file) {
+    return new Promise(resolve => {
+      const video = document.createElement('video');
+      const src = URL.createObjectURL(file);
+      const done = (result) => {
+        clearTimeout(timer);
+        URL.revokeObjectURL(src);
+        resolve(result);
+      };
+      const timer = setTimeout(() => done(null), 8000);
+      video.muted = true;
+      video.preload = 'auto';
+      video.onloadedmetadata = () => { video.currentTime = Math.min(video.duration * 0.1, 60) || 0; };
+      video.onseeked = () => {
+        const w = video.videoWidth, h = video.videoHeight;
+        if (!w || !h) return done(null);
+        const cw = Math.min(w, h * 2 / 3); // recorte vertical 2:3
+        const canvas = document.createElement('canvas');
+        canvas.width = 400;
+        canvas.height = 600;
+        canvas.getContext('2d').drawImage(video, (w - cw) / 2, 0, cw, h, 0, 0, 400, 600);
+        canvas.toBlob(blob => done(blob ? new File([blob], 'portada.jpg', { type: 'image/jpeg' }) : null), 'image/jpeg', 0.85);
+      };
+      video.onerror = () => done(null);
+      video.src = src;
+    });
+  }
+
+  async function createQuickItem(entry) {
+    const { file, type } = entry;
+    const uploaded = [];
+    let mediaId = null;
+    try {
+      let cover = quick.covers.get(baseName(file.name));
+      if (!cover && type === 'movie') cover = await videoFrame(file);
+      let coverPath = '';
+      if (cover) {
+        coverPath = `covers/${safeFileName(cover.name)}`;
+        await uploadFile('covers', coverPath, cover);
+        uploaded.push(['covers', coverPath]);
+      }
+      const { data: row, error } = await state.sb.from('media')
+        .insert({ type, title: entry.title.trim() || file.name, description: '', year: entry.year.trim(), genre: '', cover_path: coverPath })
+        .select().single();
+      if (error) throw error;
+      mediaId = row.id;
+      const path = `${type === 'movie' ? 'movies' : 'books'}/${mediaId}/${safeFileName(file.name)}`;
+      await uploadFile('media-files', path, file);
+      uploaded.push(['media-files', path]);
+      const { error: fErr } = await state.sb.from('files').insert({ media_id: mediaId, file_path: path, original_name: file.name, kind: 'main' });
+      if (fErr) throw fErr;
+    } catch (err) {
+      if (mediaId) await state.sb.from('media').delete().eq('id', mediaId);
+      for (const [bucket, path] of uploaded) await state.sb.storage.from(bucket).remove([path]);
+      throw err;
+    }
+  }
+
+  async function handleQuickSubmit() {
+    if (quick.busy || !state.isAdmin || !quick.entries.length) return;
+    quick.busy = true;
+    const pending = quick.entries.slice();
+    const total = pending.length;
+    let ok = 0;
+    for (let i = 0; i < total; i++) {
+      const entry = pending[i];
+      entry.status = 'Subiendo...';
+      renderQuickList();
+      $('quickStatus').textContent = `Subiendo ${i + 1} de ${total}. No cierres la página.`;
+      try {
+        await createQuickItem(entry);
+        quick.entries.splice(quick.entries.indexOf(entry), 1);
+        ok++;
+      } catch (err) {
+        console.error(err);
+        entry.status = 'Error: ' + errMsg(err, 'no se pudo subir');
+      }
+    }
+    quick.busy = false;
+    renderQuickList();
+    $('quickStatus').textContent = ok === total ? '' : `${total - ok} no se pudieron subir. Puedes reintentar.`;
+    if (ok) showToast(`${ok} de ${total} agregados`, 'success');
+    if (ok === total) closeModal('quickModal');
+    await loadMedia();
+  }
+
+  function bindAdminExtras() {
+    $('editForm').addEventListener('submit', handleEditSubmit);
+    $('quickBtn').addEventListener('click', openQuickModal);
+    $('quickSubmitBtn').addEventListener('click', handleQuickSubmit);
+    $('quickInput').addEventListener('change', (e) => { addQuickFiles(e.target.files); e.target.value = ''; });
+    $('quickList').addEventListener('input', (e) => {
+      const { i, field } = e.target.dataset;
+      if (field) quick.entries[i][field] = e.target.value;
+    });
+    $('quickList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-remove]');
+      if (btn && !quick.busy) { quick.entries.splice(Number(btn.dataset.remove), 1); renderQuickList(); }
+    });
+
+    // Arrastrar y soltar en cualquier parte de la página
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+    document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener('drop', (e) => {
+      if (!hasFiles(e) || e.target.closest('input[type="file"]')) return;
+      e.preventDefault();
+      if (!state.isAdmin) return;
+      const open = qsa('.modal.show');
+      if (open.length && open[open.length - 1].id !== 'quickModal') return;
+      if (!open.length) openQuickModal();
+      addQuickFiles(e.dataTransfer.files);
+    });
+    window.addEventListener('beforeunload', (e) => {
+      if (quick.busy) { e.preventDefault(); e.returnValue = ''; }
     });
   }
 
@@ -746,10 +1012,16 @@
     $('addEpisodesForm').addEventListener('submit', handleAddEpisodesSubmit);
 
     $('grid').addEventListener('click', (e) => {
+      const del = e.target.closest('.card-delete');
+      if (del) {
+        if (state.isAdmin) deleteMedia(del.dataset.deleteId, del.dataset.title);
+        return;
+      }
       const card = e.target.closest('.card[data-id]');
       if (card) openDetail(card.getAttribute('data-id'));
     });
     $('grid').addEventListener('keydown', (e) => {
+      if (e.target.closest('.card-delete')) return;
       if (e.key === 'Enter' || e.key === ' ') {
         const card = e.target.closest('.card[data-id]');
         if (card) { e.preventDefault(); openDetail(card.getAttribute('data-id')); }
@@ -759,6 +1031,7 @@
     $('detailContent').addEventListener('click', (e) => {
       const addMore = e.target.closest('#addMoreEpisodesBtn');
       if (addMore) { openAddEpisodesModal(addMore.getAttribute('data-id')); return; }
+      if (e.target.closest('#editMediaBtn')) { openEditModal(); return; }
       const delMedia = e.target.closest('#deleteMediaBtn');
       if (delMedia) { deleteMedia(delMedia.getAttribute('data-id'), delMedia.getAttribute('data-title')); return; }
     });
@@ -798,6 +1071,7 @@
 
   async function init() {
     bindEvents();
+    bindAdminExtras();
     syncFilterButtons();
     initSupabase();
     await loadSession();
